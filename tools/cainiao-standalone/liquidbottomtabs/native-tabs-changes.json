@@ -1,0 +1,26 @@
+{
+  "source_aar": "C:\\IDE\\Android\\liquidglass_sketch\\liquidglass\\build\\outputs\\aar\\liquidglass-debug.aar",
+  "source_aar_sha256": "0ead018b1fea35ef3a5aada26ee9a1d151bab94d662f62d958ffec2b71b6cf7b",
+  "files": [
+    {
+      "file": "LiquidBottomTabs.kt",
+      "baseline_sha256": "4c9c1530db1488c54f437888665a3c68dfbf88af0b6b25bd755e03a2c52681cb",
+      "merged_sha256": "721db7c847816dc172d9846c1241831a1e6fe33d694e0697de0e2ed520e687d0",
+      "change": "remove selected-reference monochrome tint only"
+    },
+    {
+      "file": "LiquidBottomTab.kt",
+      "baseline_sha256": "f7d29033dbf7714bf7a60e6b3a0f7cfbcf51705d9f52c25a687a06589a73cf89",
+      "merged_sha256": "f7d29033dbf7714bf7a60e6b3a0f7cfbcf51705d9f52c25a687a06589a73cf89",
+      "change": "namespace and source unchanged"
+    }
+  ],
+  "removed_classes": [
+    "com/zeaze/tianyinwallpaper/catalog/components/LiquidBottomTabKt.class",
+    "com/zeaze/tianyinwallpaper/catalog/components/LiquidBottomTabsKt$LiquidBottomTabs$1$1$1$2.class",
+    "com/zeaze/tianyinwallpaper/catalog/components/LiquidBottomTabsKt$LiquidBottomTabs$1$1$1.class",
+    "com/zeaze/tianyinwallpaper/catalog/components/LiquidBottomTabsKt$LiquidBottomTabs$1$dampedDragAnimation$1$2$1.class",
+    "com/zeaze/tianyinwallpaper/catalog/components/LiquidBottomTabsKt$LiquidBottomTabs$1$dampedDragAnimation$1$3$1.class",
+    "com/zeaze/tianyinwallpaper/catalog/components/LiquidBottomTabsKt.class"
+  ]
+}

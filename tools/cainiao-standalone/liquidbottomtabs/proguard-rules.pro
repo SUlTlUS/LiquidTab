@@ -1,0 +1,4 @@
+-keep class io.github.liquidtab.cainiao.BottomGlass { public static void attach(android.app.Activity); }
+-repackageclasses io.github.liquidtab.cainiao.internal
+-keepattributes InnerClasses,EnclosingMethod,Signature
+-dontwarn kotlin.reflect.**

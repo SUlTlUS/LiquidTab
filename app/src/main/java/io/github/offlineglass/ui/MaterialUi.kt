@@ -605,21 +605,7 @@ private fun MaterialAppOverride(target: TargetSpec, settings: ManagerSettings, p
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (target.key == "mi_market" || target.key == "meituan_main") {
-            item { Card(shape = MaterialTheme.shapes.extraLarge) {
-                Text(if (target.key == "mi_market") "请在应用商店设置中关闭视频广告页面" else "请在美团设置中关闭视频广告页面", modifier = Modifier.padding(20.dp))
-            } }
-        } else if (target.key == "wechat") {
-            item {
-                Card(shape = MaterialTheme.shapes.extraLarge) {
-                    Text("为了保障正常功能使用，不支持关闭页面", modifier = Modifier.padding(20.dp))
-                }
-            }
-        } else if (target.key == "zhihu" && labels.isEmpty()) {
-            item {
-                Text("请先打开知乎主页，读取实际底栏后再设置入口开关。", modifier = Modifier.padding(20.dp))
-            }
-        } else if (labels.isNotEmpty()) {
+        if (labels.isNotEmpty()) {
             item { Text("底栏入口", style = MaterialTheme.typography.titleLargeEmphasized) }
             item {
                 Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge) {

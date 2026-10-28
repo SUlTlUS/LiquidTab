@@ -1,0 +1,226 @@
+{
+  "source": "liquidglass_sketch/melox-tabbar",
+  "upstreamCommit": "723aa764462386440b76aed5df362dadf63a096f",
+  "localChanges": [
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSMiniPlayer.kt",
+      "baselineSha256": "ebe22f3c3de64303d978984ae26d5be5ab4fa077802c0e3b8eb926efd6aa8ef7",
+      "mergedSha256": "ce83e9b36c9a73bf6d08468ee68645fcc702aa518ad360636b78bec3889bb24a",
+      "reason": "2.1.52/53: independent title/artist baselines fix Japanese clipping. 2.1.72: update drag offset synchronously, dispatch native skip alongside settling animation, freeze outgoing/incoming entries until animation completes, and hold the incoming row only at completion."
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/MeloXBottomChrome.kt",
+      "baselineSha256": "a83bfdd7c4f1c609e608d457e0175c3348957bb67d5cb8fdd12d9d0add0a3a69",
+      "mergedSha256": "de9f849803154f8485c7ef82b85b494aaf6532051c90115fd2da8b54b61d9bf4",
+      "reason": "2.1.51: optional native search visibility; reclaim expanded navigation and compact mini-player width when hidden; default layout unchanged."
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/MeloXTabBar.kt",
+      "baselineSha256": "085a8fbe71b3c69afb4c8af6b27a319a3505850c077549622ee70a0fafd38293",
+      "mergedSha256": "7c7e12cfb1531803c8f04bca966bc8c6311ddea78d023a9834fd8b94c6aa2a3d",
+      "reason": "2.1.51: pass optional showSearch parameter through public tabbar/scaffold; defaults true for existing callers."
+    }
+  ],
+  "files": [
+    {
+      "path": "melox-tabbar/src/main/AndroidManifest.xml",
+      "sha256": "571f2735faf5e857752ee057ac8ef63425576a721616c60b86ee5d4c0a2d682f"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/playback/MeloXAudioReactiveSample.kt",
+      "sha256": "2046dccb6d209c68d34964ea365054d82012d5415d4c6854ace31373ff2408b0"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/animation/MeloXMotion.kt",
+      "sha256": "a9595b647d87ac790cb22f6b7acd59ee924df950c2bd3607410806bb3866786d"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/BottomBarToneSampler.kt",
+      "sha256": "db23cf239fa837f6638c6d1f8245536a5b253e622fc06c2e17b1a87b9daf7bb1"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXBackdropComponents.kt",
+      "sha256": "cd3b483ac01d213e2edde04b66371222f176e9e9e26e891885691e09b8f493b7"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXGlassSafety.kt",
+      "sha256": "1f66168115018a60602416b8382ed0e59e12e44f963722887620eb562ec8f933"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXSymbol.kt",
+      "sha256": "c98da46e140d3db00dd7526fd939f4d342a54ed4bd1aa8a5b4951cb096b2240c"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXSystemColors.kt",
+      "sha256": "a83e941666204ebccd1eb681af853e98f47e1a90f04cb63b07a77d00c4e3ba80"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/publicdemo/PublicDampedDragAnimation.kt",
+      "sha256": "3654aef83fd157ca144c864ecf8676f786c3dffba4c09877d58bece7e59ef0ab"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/publicdemo/PublicInteractiveHighlight.kt",
+      "sha256": "1fbcdefe8a8fda76f98a0728431beba0557599664b9fb9739e23ca1f3818fe7d"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/layout/MeloXAdaptiveLayout.kt",
+      "sha256": "a958c64097b8cd6d1a52c34f260541829e7dba90c2d5daaeea17d5cbde4c92ee"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/MeloXBottomChrome.kt",
+      "sha256": "a83bfdd7c4f1c609e608d457e0175c3348957bb67d5cb8fdd12d9d0add0a3a69"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/MeloXTabBar.kt",
+      "sha256": "085a8fbe71b3c69afb4c8af6b27a319a3505850c077549622ee70a0fafd38293"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/MeloXTabBarScrollState.kt",
+      "sha256": "614bae658fdd3655b4241eef233dc01c0eaf3ce0c9d0a0a59185315656e6eef3"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/ArtworkDynamicPalette.kt",
+      "sha256": "e22e23ece4bf0f9b71209bbd4c96d136651dedae1d6ed5bcc662374586a94ec3"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXArtwork.kt",
+      "sha256": "d2f8cd2fe8600e522efe5e281cc07009d9da89d3cfbb25f4a23c61cd00ce9a00"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXArtworkSceneParts.kt",
+      "sha256": "f1a44565a10482c6b4ebcb9bb4744037f3d89c15b927c4080a509c6a75644535"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXFlowingLightBackdrop.kt",
+      "sha256": "c6fb4bb499a32c3e948a4ce46d7df4c20368c52de94de599a2193c1f5a64a130"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSMiniPlayer.kt",
+      "sha256": "ebe22f3c3de64303d978984ae26d5be5ab4fa077802c0e3b8eb926efd6aa8ef7"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXIOSNowPlayingSharedHost.kt",
+      "sha256": "2f34f8ba05d2b0cbfadabf94a2410e4d36195b0784bd4b0562176b896fbd7f33"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlaybackUiState.kt",
+      "sha256": "8f0c57da8b26f7377ab3afcc637106e73a2111bcd28eca3fe2819c05fe3b5e0b"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerFractionSpecs.kt",
+      "sha256": "3483bf7976484a21d27af07e57e2d364c289d1bcb02ad51c22840c88075cb48c"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerInsets.kt",
+      "sha256": "07a8e9a142fd636f1e64729c42da2ec3a8fc0c745a159b8974b11dcba5d60783"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerScaffold.kt",
+      "sha256": "2c8545cf2723026c968a5780664f7b346596e0f81ca849705a26e6a4e0691dd6"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerTransitionKeys.kt",
+      "sha256": "6b045f2587372a9a43c36318301c61a70a3bbdfebba269c698d72c6db8bba132"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXPlayerTransitionSpec.kt",
+      "sha256": "93cc03886cd5ccee8040871f7b6e758feca97eaa0a7aec384710aa6609c940e8"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/player/MeloXQueueEntry.kt",
+      "sha256": "800d440a95838212ea0bb620049f60e5cd68c51c85c29e3ed36f0443365e0afc"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/settings/MeloXSettingsRuntime.kt",
+      "sha256": "88bc99485421df3a363b36ad1ffd5428c3ae0da0949af7120a34554127747085"
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/theme/MeloXTabBarColors.kt",
+      "sha256": "d2d96dc04b1fc86e5b2bbf3cf8454b82b6bcbf6e60262edcf695b9c2294871e0"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/drawable/ic_melox_brand_gear.xml",
+      "sha256": "db3a4bf678332513e69426ebef69a84fdcc92e0ea105e0d61d33a39eec721c28"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/drawable/melox_home_tab.xml",
+      "sha256": "4b081f8cbefe819d5e013a8c9dc24f6b695bd3943e2e0c145dcaa251e1438676"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/drawable-nodpi/melox_demo_artwork.png",
+      "sha256": "5fe37d11ae8921300731a2b3eb325957b8ee1a8fe0d1ffe67c96f1697535bf7e"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/font/mi_lan_pro.xml",
+      "sha256": "a8bc086bb6c455c9c0b5f4d5b473e1408b7d8de2b2a982e74bf4e0340c5fc67c"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/font/mi_lan_pro_vf.ttf",
+      "sha256": "15fc7accb0afcbb7cf3bbf776536a37398e552f082bb13af70602bf1d7ed676f"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/font/sf_pro_subset.ttf",
+      "sha256": "a1437c6761541136922aa9dd5b43bb54f07bc8d161f7f074a11fe96dffd40d30"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values/melox_player_strings.xml",
+      "sha256": "528d0ecf429293264414d92aec164ecb0e98a95f6f5a4fb922b49d72c8585675"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values/melox_tab_titles.xml",
+      "sha256": "dd9cad3967f18b543ceeab0434553a4d0240ff82017e879b4b504f0a545369bf"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values-ja/melox_player_strings.xml",
+      "sha256": "752a24ddf8a035025b16bf780013f29d6942eae363b9415f7364fe7db5aa5863"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values-ja/melox_tab_titles.xml",
+      "sha256": "c67e2394d9f7d3cf71c35449fb090135323fa7ee2dc39f090a770fc542cbc5d3"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values-zh-rCN/melox_player_strings.xml",
+      "sha256": "9b394b1c260c71e4b4a9e8a32ebb32ec16800034254b65ef86bda441f5191809"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values-zh-rCN/melox_tab_titles.xml",
+      "sha256": "b3c31c3fd550ee773941269560d81c94367c4c850dc5e8a89946da5c8876255e"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values-zh-rTW/melox_player_strings.xml",
+      "sha256": "4c81fa4de720d35484335e2115dc72552c1d227350b18012d7e3fcf0579b4a39"
+    },
+    {
+      "path": "melox-tabbar/src/main/res/values-zh-rTW/melox_tab_titles.xml",
+      "sha256": "4b8335858b6b010ddf624ae1e025773ef732c28bf0ffa46e9b4e730da7353cba"
+    },
+    {
+      "path": "melox-tabbar/src/main/resources/META-INF/melox-tabbar/LICENSE",
+      "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+    },
+    {
+      "path": "melox-tabbar/src/main/resources/META-INF/melox-tabbar/LICENSE-AndroidLiquidGlass",
+      "sha256": "0b7759178f26b93b765e59bf33b653f31179e33840a26b919df51544c286934c"
+    },
+    {
+      "path": "melox-tabbar/src/main/resources/META-INF/melox-tabbar/provenance.json",
+      "sha256": "1aa990b15532c66c91a33f923d739cac5bc807752158111679255cce32646ce0"
+    },
+    {
+      "path": "melox-tabbar/src/test/kotlin/com/lladlam/melox/ui/MeloXTabBarTest.kt",
+      "sha256": "ddc48f71f99b25d971c5f7ddb17e65b549368b5a8d9e739e8b58cfb3d71ca3b0"
+    },
+    {
+      "path": "melox-tabbar/src/test/kotlin/com/lladlam/melox/ui/player/MeloXPlaybackUiStateTest.kt",
+      "sha256": "decc200f048f069f4511feee0681e0152ca1cf30d80ca5e443c1e662240288e4"
+    },
+    {
+      "path": "melox-tabbar/LICENSE",
+      "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+    },
+    {
+      "path": "melox-tabbar/LICENSE-AndroidLiquidGlass",
+      "sha256": "0b7759178f26b93b765e59bf33b653f31179e33840a26b919df51544c286934c"
+    }
+  ]
+}

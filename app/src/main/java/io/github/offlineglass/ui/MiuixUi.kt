@@ -546,23 +546,7 @@ private fun MiuixAppOverride(target: TargetSpec, settings: ManagerSettings, padd
     val labels = entryLabels(target.key, settings)
     val enabledCount = labels.indices.count { config.hiddenMask and (1 shl it) == 0 }
     MiuixList(padding) {
-        if (target.key == "mi_market" || target.key == "meituan_main") {
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Text(if (target.key == "mi_market") "请在应用商店设置中关闭视频广告页面" else "请在美团设置中关闭视频广告页面", modifier = Modifier.padding(20.dp))
-                }
-            }
-        } else if (target.key == "wechat") {
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Text("为了保障正常功能使用，不支持关闭页面", modifier = Modifier.padding(20.dp))
-                }
-            }
-        } else if (target.key == "zhihu" && labels.isEmpty()) {
-            item {
-                Text("请先打开知乎主页，读取实际底栏后再设置入口开关。", modifier = Modifier.padding(20.dp))
-            }
-        } else if (labels.isNotEmpty()) {
+        if (labels.isNotEmpty()) {
             item {
                 Card(Modifier.fillMaxWidth()) {
                     labels.indices.forEach { index ->

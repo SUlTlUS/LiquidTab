@@ -8,31 +8,6 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import io.github.offlineglass.hook.adapters.amap.AmapAdapter
-import io.github.offlineglass.hook.adapters.hellobike.HelloBikeAdapter
-import io.github.offlineglass.hook.adapters.mi_community.MiCommunityAdapter
-import io.github.offlineglass.hook.adapters.xhs.XhsAdapter
-import io.github.offlineglass.hook.adapters.douyin.DouyinAdapter
-import io.github.offlineglass.hook.adapters.bilibili_in.BilibiliInAdapter
-import io.github.offlineglass.hook.adapters.bilibili.BilibiliAdapter
-import io.github.offlineglass.hook.adapters.meituan.MeituanTakeoutAdapter
-import io.github.offlineglass.hook.adapters.meituan_main.MeituanMainAdapter
-import io.github.offlineglass.hook.adapters.mi_market.MiMarketAdapter
-import io.github.offlineglass.hook.adapters.mi_file_manager.FileManagerAdapter
-import io.github.offlineglass.hook.adapters.mi_health.MiHealthAdapter
-import io.github.offlineglass.hook.adapters.mihome.MiHomeAdapter
-import io.github.offlineglass.hook.adapters.netease.NeteaseAdapter
-import io.github.offlineglass.hook.adapters.pdd.PddAdapter
-import io.github.offlineglass.hook.adapters.taobao.TaobaoAdapter
-import io.github.offlineglass.hook.adapters.tieba.TiebaAdapter
-import io.github.offlineglass.hook.adapters.wechat.WeChatAdapter
-import io.github.offlineglass.hook.adapters.weibo.WeiboAdapter
-import io.github.offlineglass.hook.adapters.youtube.YouTubeAdapter
-import io.github.offlineglass.hook.adapters.xianyu.XianyuAdapter
-import io.github.offlineglass.hook.adapters.cainiao.CainiaoAdapter
-import io.github.offlineglass.hook.adapters.jd.JdAdapter
-import io.github.offlineglass.hook.adapters.qqmusic.QqMusicAdapter
-import io.github.offlineglass.hook.adapters.xjtu.XjtuAdapter
 import io.github.offlineglass.hook.NavigationCandidate
 import io.github.offlineglass.targets.TargetSpec
 import io.github.offlineglass.targets.TargetSpecRegistry
@@ -276,6 +251,8 @@ internal interface AppNavigationState {
     val readyForDrawing: Boolean get() = true
     val blocksBackdropSampling: Boolean get() = false
     fun prepare(source: ViewGroup?, schedule: (Long, () -> Unit) -> Unit) = Unit
+    /** Decoration fills the panel independently of icon-slot projection. */
+    fun drawNavigationBackground(canvas: Canvas, frame: AdapterNavigationFrame, source: ViewGroup?) = Unit
     fun captureNavigation(source: ViewGroup, target: android.graphics.Bitmap): Boolean = false
     fun acceptCapturedNavigation(source: ViewGroup?, target: android.graphics.Bitmap, selectedIndex: Int): Boolean = true
     fun acceptAndCommitNavigationSnapshot(
@@ -442,34 +419,7 @@ internal interface AppNativeChromeController {
 
 /** Explicit registry: an app adapter cannot accidentally run in another package. */
 internal object TargetAdapterRegistry {
-    private val custom = listOf(
-        QqMusicAdapter,
-        DouyinAdapter,
-        NeteaseAdapter,
-        PddAdapter,
-        AmapAdapter,
-        HelloBikeAdapter,
-        MiCommunityAdapter,
-        XhsAdapter,
-        BilibiliAdapter,
-        BilibiliInAdapter,
-        MiHealthAdapter,
-        MiHomeAdapter,
-        MeituanTakeoutAdapter,
-        MeituanMainAdapter,
-        FileManagerAdapter,
-        TiebaAdapter,
-        WeChatAdapter,
-        WeiboAdapter,
-        MiMarketAdapter,
-        YouTubeAdapter,
-        TaobaoAdapter,
-        JdAdapter,
-        XianyuAdapter,
-        CainiaoAdapter,
-        XjtuAdapter,
-        io.github.offlineglass.hook.adapters.zhihu.ZhihuAdapter,
-    ).associateBy(TargetAdapter::key)
+    private val custom = AppAdaptation.adapters.associateBy(TargetAdapter::key)
 
     private val byKey: Map<String, TargetAdapter> = TargetSpecRegistry.all.associate { spec ->
         spec.key to (custom[spec.key] ?: MetadataOnlyAdapter(spec.key))

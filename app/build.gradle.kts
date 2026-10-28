@@ -8,18 +8,37 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "io.github.offlineglass"
+        applicationId = "io.github.liquidtab.bilibili"
         minSdk = 35
         targetSdk = 37
-        versionCode = 217
-        versionName = "2.0"
+        versionCode = 310
+        versionName = "2.1.92"
 
         vectorDrawables.useSupportLibrary = true
+    }
+
+    flavorDimensions += "targetApp"
+    productFlavors {
+        create("bilibili") {
+            dimension = "targetApp"
+            applicationId = "io.github.liquidtab.bilibili"
+            versionNameSuffix = "-bilibili"
+        }
+        create("netease") {
+            dimension = "targetApp"
+            applicationId = "io.github.liquidtab.netease"
+            versionNameSuffix = "-netease"
+        }
     }
 
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    // Retired binary artwork is excluded from both APK variants.
+    androidResources {
+        ignoreAssetsPatterns += listOf("weibo", "mi_market_icons")
     }
 
     compileOptions {
@@ -55,6 +74,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    "neteaseImplementation"(project(":melox-tabbar"))
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.animation:animation")

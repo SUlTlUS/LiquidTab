@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-sdk tools:overrideLibrary="dev.liquidglass.ios27,androidx.compose.animation,androidx.compose.animation.core,androidx.compose.foundation,androidx.compose.foundation.layout,androidx.compose.material,androidx.compose.material.icons.core,androidx.compose.material.ripple,androidx.compose.runtime,androidx.compose.runtime.saveable,androidx.compose.ui,androidx.compose.ui.geometry,androidx.compose.ui.graphics,androidx.compose.ui.text,androidx.compose.ui.unit,androidx.compose.ui.util,androidx.lifecycle.runtime,androidx.lifecycle.viewmodel,androidx.savedstate,androidx.core,androidx.core.ktx,com.kyant.backdrop,com.kyant.shapes" />
+    <application android:hasCode="true" />
+</manifest>

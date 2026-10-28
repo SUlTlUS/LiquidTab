@@ -1,4 +1,5 @@
 .gradle/
+.codegraph/
 .kotlin/
 **/build/
 local.properties

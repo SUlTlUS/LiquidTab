@@ -1,23 +1,18 @@
-# LiquidTab 2.0
+# LiquidTab 2.1.92：独立应用包
 
-版本：`versionName=2.0`，`versionCode=217`  
-应用 ID：`io.github.offlineglass`（保持不变以支持升级安装）
+版本代码 310。哔哩哔哩与网易云音乐适配均保留，拆为可同时安装的两个 APK。
 
-## 发布范围
+| 构建变体 | 安装 ID | 唯一目标作用域 |
+| --- | --- | --- |
+| bilibili | io.github.liquidtab.bilibili | tv.danmaku.bili |
+| netease | io.github.liquidtab.netease | com.netease.cloudmusic |
 
-2.0 的 LSPosed 作用域固定为 `app/src/main/assets/xposed_scope` 中列出的 24 个应用，采用当前新版开发分支的适配范围，而非沿用 1.0.0 的旧 14 应用清单。应用清单与作用域应保持一致；正式范围以 `AppCatalog.targets` 为准。已归档适配不得仅因代码仍存在而加入发布作用域。
+哔哩哔哩包沿用原 ID，可覆盖同签名旧包；原有网易云设置不会自动迁移到新的网易云包。
+适配源码和注册表位于各自 flavor 中，MeloX 仅由网易云构建依赖。两包配置 Provider、广播及权限使用各自 APPLICATION_ID。
+2.1.91 的移除方案已撤回，不应安装该错误产物。
 
-## 本版重点
+构建：:app:assembleBilibiliDebug :app:assembleNeteaseDebug。
+发布构建：:app:assembleBilibiliRelease :app:assembleNeteaseRelease。
+检查：tools/verify-adapter-workspaces.ps1；网易云测试：:app:testNeteaseDebugUnitTest。
 
-- 整理按应用分目录的适配结构，保留共享配置与渲染核心。
-- 默认关闭底部渐变模糊；液态玻璃默认开启，纯色模式默认关闭。
-- 管理界面的捐赠二维码使用原始完整图片，以等比例适配显示，不裁切。
-- 应用列表二级页面使用普通返回过渡，不播放预测式返回预览动画。
-
-## 验证状态
-
-发布前执行 Release 编译、应用清单/LSPosed 作用域一致性检查、APK 包名/版本检查及签名检查。设备交互与各应用运行时效果须单独验收；本地编译成功不代表所有第三方应用版本均已实机回归。
-
-## 签名与回滚
-
-签名密钥不包含在源码或发布目录内。1.0.0 正式 APK 和源码作为独立回滚基线保留，2.0 输出不得覆盖该基线。升级安装要求签名证书一致，分发给用户前请使用正式、长期保存的发布密钥签名。
+已验证两个 Debug APK 的应用 ID、配置权限/Provider、三套作用域与适配类隔离，签名检查通过；网易云 19 项单元测试通过。两个包已在 PLQ110 安装，各自管理界面只显示对应目标应用。尚未完成目标应用玻璃效果的实机回归；网易云新模块需在 LSPosed 中启用并勾选对应作用域。

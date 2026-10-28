@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidTab · 哔哩哔哩</string>
+    <string name="xposed_description">LiquidTab：哔哩哔哩液态玻璃模块。</string>
+    <array name="xposedscope">
+        <item>tv.danmaku.bili</item>
+    </array>
+</resources>

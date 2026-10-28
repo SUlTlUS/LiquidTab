@@ -1,0 +1,11 @@
+{
+  "component": "LiquidBottomTabs",
+  "aar": "C:\\IDE\\Android\\liquidglass_sketch\\liquidglass\\build\\outputs\\aar\\liquidglass-debug.aar",
+  "sha256": "0ead018b1fea35ef3a5aada26ee9a1d151bab94d662f62d958ffec2b71b6cf7b",
+  "source": "C:/IDE/Android/liquidglass_sketch/liquidglass/src/main/java/com/zeaze/tianyinwallpaper/catalog/components/LiquidBottomTabs.kt",
+  "inverseTransformHelper": {
+    "source": "C:\\IDE\\Android\\liquidglass_sketch\\liquidglass\\src\\main\\java\\com\\zeaze\\tianyinwallpaper\\backdrop\\InverseLayerScope.kt",
+    "sha256": "f06c4328151c0b64c66d9ce76cb6af9a4a44c3216f56d77438f8399299f42379",
+    "change": "namespace relocation only"
+  }
+}

@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 rootProject.name = "LiquidTab"
 include(":app")
 include(":xposed-stubs")
+include(":melox-tabbar")

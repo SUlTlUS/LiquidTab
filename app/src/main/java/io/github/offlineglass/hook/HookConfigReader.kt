@@ -95,7 +95,7 @@ object HookConfigReader {
      *
      * The `xposedsharedprefs` meta-data has been removed from the manifest
      * so the module's SharedPreferences writes to the standard CE path
-     * (/data/user/0/io.github.offlineglass/shared_prefs/offline_glass.xml),
+     * (/data/user/0/<module-package>/shared_prefs/offline_glass.xml),
      * where the provider reads from and the UI writes to.  Both the provider
      * call and the XSharedPreferences fallback return the same value, but
      * the provider is tried first for speed (in-process IPC).
@@ -226,7 +226,7 @@ object HookConfigReader {
         outlineEnabled = defaults.outlineEnabled,
     ).normalized()
 
-    private const val MODULE_PACKAGE = "io.github.offlineglass"
+    private const val MODULE_PACKAGE = ConfigContract.MODULE_PACKAGE
     private const val QQ_PACKAGE = "com.tencent.mobileqq"
     private const val PREF_FILE = "offline_glass"
     private const val GLOBAL = "glass_"

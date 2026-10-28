@@ -26,7 +26,6 @@ import de.robv.android.xposed.XposedHelpers
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.adapters.TargetAdapterRegistry
 import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
-import io.github.offlineglass.hook.adapters.wechat.WeChatChatTransitionState
 import io.github.offlineglass.targets.TargetSpec
 import java.lang.ref.WeakReference
 import java.util.ArrayDeque
@@ -37,8 +36,6 @@ import kotlin.math.roundToInt
 
 private const val COOLAPK_REFERENCE_SCREEN_HEIGHT_PX = 2656f
 private const val COOLAPK_REFERENCE_BOTTOM_GAP_PX = 68f
-private const val FILE_MANAGER_ACTION_BAR_ID = "split_action_bar"
-private const val FILE_MANAGER_BOTTOM_NAV_ID = "bottom_navigation_container"
 
 /**
  * WeChat's floating-bar lift above the shared screen-bottom gap (dp). The side
@@ -143,10 +140,6 @@ internal fun symmetricGlassHostWidthPx(
 
 object GlassInstaller {
     private val installed = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
-    // Apps whose bottom bar is a natively floating pill inside a full-width
-    // container: the host must follow the pill's real geometry instead of the
-    // module's symmetric floating layout.
-    private val floatingPillKeys = setOf("mi_gallery", "mi_theme")
     // Theme Store's pill expands from the center right after attach, so the
     // first scans report a fraction of the final width. Track the last measured
     // rect per navigation and only trust geometry that was stable across two
@@ -160,8 +153,6 @@ object GlassInstaller {
     private val activeHosts = WeakHashMap<Activity, WeakReference<GlassHostLayout>>()
     private val navigationImmersiveApplied = WeakHashMap<Activity, Boolean>()
     private val originalNavigationBarState = WeakHashMap<Activity, NavigationBarState>()
-    private val qqReadiness = WeakHashMap<ViewGroup, QqReadiness>()
-    private data class QqReadiness(var signature: Long, var stablePasses: Int)
 
     private data class NavigationBarState(
         val systemUiVisibility: Int,
@@ -183,37 +174,6 @@ object GlassInstaller {
     @Synchronized
     internal fun ensureNavigationBarImmersion(activity: Activity) {
         setNavigationBarImmersion(activity, true)
-    }
-
-    /**
-     * Re-seats the system chooser card's bottom gesture bar. Removes any
-     * immersive / layout-into-navigation flags and opts the window back into
-     * system window fitting, so the card's bottom scrive hugs the screen edge
-     * instead of floating or climbing up from it.
-     */
-    internal fun applySystemPickerBottomBar(activity: Activity) {
-        runCatching {
-            val window = activity.window
-            val decor = window.decorView
-            val immersive = (View.SYSTEM_UI_FLAG_IMMERSIVE or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
-            decor.systemUiVisibility = decor.systemUiVisibility and immersive.inv()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                XposedHelpers.callMethod(window, "setDecorFitsSystemWindows", true)
-            } else {
-                decor.fitsSystemWindows = true
-            }
-            window.clearFlags(
-                android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN or
-                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            )
-        }
     }
 
     internal fun updateAdapterNavigationBarForPage(activity: Activity) {
@@ -239,7 +199,6 @@ object GlassInstaller {
         TargetAdapterRegistry.forPackage(activity.packageName)?.configureNavigationInsets(decor, enabled)
         // Never let a stale chat container or a late WeChat callback lift the
         // already-visible conversation list after the exit animation.
-        if (!enabled && WeChatChatTransitionState.isExiting(activity)) return
         val requiredFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         val immersiveStub = runCatching {
@@ -380,11 +339,10 @@ object GlassInstaller {
         TargetAdapterRegistry.forSpec(spec)?.suppressNativeBottomChrome(navigation)
         val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return false
         if (navigation === content || navigation === activity.window.decorView) return false
-        if (spec.key == "qq" && !isActiveQqNavigation(activity, navigation)) return false
 
         val config = TargetAdapterRegistry.forSpec(spec)?.normalizeConfig(rawConfig.normalized())
             ?: rawConfig.normalized()
-        val qqBottomChrome = if (spec.key == "qq") findQqBottomChrome(navigation) else emptyList()
+        val additionalBottomChrome = emptyList<View>()
         val originalParentBackground = parent.background
         val originalNavigationAlpha = navigation.alpha
         val originalNavigationBackground = navigation.background
@@ -408,14 +366,8 @@ object GlassInstaller {
             // instead of the module's symmetric floating bar. The pill animates
             // in right after attach (Theme Store expands from the center), so
             // defer the install until the geometry is stable across two scans.
-            val isFileManagerActionBar = spec.key == "mi_file_manager" &&
-                resourceEntryName(navigation) == FILE_MANAGER_ACTION_BAR_ID
-            val isFileManagerMainBar = spec.key == "mi_file_manager" &&
-                resourceEntryName(navigation) == FILE_MANAGER_BOTTOM_NAV_ID
             val pillRect = when {
-                spec.key in floatingPillKeys ||
-                    TargetAdapterRegistry.forSpec(spec)?.floatingPillUsesSharedInsets == true ||
-                    isFileManagerActionBar -> {
+                TargetAdapterRegistry.forSpec(spec)?.floatingPillUsesSharedInsets == true -> {
                     val rect = floatingPillRect(navigation, content)
                     if (rect != null && isPillSettled(navigation, rect, slots)) {
                         rect
@@ -423,18 +375,6 @@ object GlassInstaller {
                         XposedBridge.log(
                             "[OfflineGlass][Pill] deferred install: rect=$rect " +
                                 "container=${navigation.width}x${navigation.height} slots=$slots",
-                        )
-                        return false
-                    }
-                }
-                isFileManagerMainBar -> {
-                    val rect = fileManagerMainPillRect(navigation, content)
-                    if (rect != null && isPillSettled(navigation, rect, slots)) {
-                        rect
-                    } else {
-                        XposedBridge.log(
-                            "[OfflineGlass][FileManager] deferred main install: rect=$rect " +
-                                "container=${navigation.width}x${navigation.height}",
                         )
                         return false
                     }
@@ -447,9 +387,7 @@ object GlassInstaller {
             // shrink the icons/labels (the squeezed look). The pill source keeps
             // the artwork at ~native size inside the host.
             val pillSource = if (pillRect != null &&
-                (spec.key in floatingPillKeys ||
-                    TargetAdapterRegistry.forSpec(spec)?.floatingPillUsesSharedInsets == true ||
-                    isFileManagerActionBar)) {
+                TargetAdapterRegistry.forSpec(spec)?.floatingPillUsesSharedInsets == true) {
                 floatingPillSource(navigation, content, pillRect)
             } else null
             val hostWidth = pillRect?.width()
@@ -463,7 +401,7 @@ object GlassInstaller {
                 pillRect?.height()
                     ?: glassHostHeightPx(density, config, activity.packageName)
             }
-            if (spec.key == "qq" || TargetAdapterRegistry.forSpec(spec)?.logNavigationHierarchy == true) {
+            if (TargetAdapterRegistry.forSpec(spec)?.logNavigationHierarchy == true) {
                 logBottomHierarchy(navigation, content, spec.key.uppercase())
             }
 
@@ -485,22 +423,9 @@ object GlassInstaller {
             }
             val nonSelectable = when {
                 spec.supportsPostButton -> setOf(slots / 2)
-                // The rightmost gallery entry is the standalone search button:
-                // it stays a plain tap target and never receives the slider.
-                spec.key == "mi_gallery" -> setOf((slots - 1).coerceAtLeast(0))
-                // The file manager's main tab bar mirrors the gallery: 最近/浏览
-                // tabs plus a standalone circular search key on the right.
-                // The multi-select action bar (split_action_bar) is all plain
-                // action buttons, so it keeps every slot selectable.
-                spec.key == "mi_file_manager" &&
-                    resourceEntryName(navigation) != FILE_MANAGER_ACTION_BAR_ID ->
-                    setOf((slots - 1).coerceAtLeast(0))
                 else -> emptySet()
             }
-            // Bilibili International's ComposeView bar exposes no View-level
-            // selection state either, so its selection is self-driven.
-            val nativeSelectionReliable = TargetAdapterRegistry.forSpec(spec)?.nativeSelectionReliable ?:
-                (spec.key != "qq" && spec.key != "jd" && spec.key != "meituan")
+            val nativeSelectionReliable = TargetAdapterRegistry.forSpec(spec)?.nativeSelectionReliable ?: true
             // The pressed indicator grows beyond the panel, and the liquid
             // lighting / refraction edges overflow the bar bounds on all sides.
             // Disable clipping on the overlay content by default so every
@@ -511,42 +436,21 @@ object GlassInstaller {
             navigation.background = ColorDrawable(Color.TRANSPARENT)
             clearNavigationSurfaces(navigation)
             TargetAdapterRegistry.forSpec(spec)?.suppressNativeBottomChrome(navigation)
-            if (spec.key == "qq" || TargetAdapterRegistry.forSpec(spec)?.clearSourceSelectionSurfaces == true) {
+            if (TargetAdapterRegistry.forSpec(spec)?.clearSourceSelectionSurfaces == true) {
                 clearTabSelectionSurfaces(navigation, slots)
             }
             navigation.setPadding(originalPadding[0], originalPadding[1], originalPadding[2], 0)
             applyGlassOptions(navigation, slots, config, spec, density, hostWidth, hostHeight)
-            if (spec.key == "mi_theme") {
-                // The theme store pill paints its moving selection indicator on
-                // a dedicated OverlayView that sits above the four tab rows.
-                // The glass host redraws the tab icons itself and owns the
-                // slider, so the native overlay must not bleed into the liquid
-                // glass projection. Hide it at install time and again after a
-                // layout pass in case the pill rebuilds its chrome.
-                pillSource?.let { suppressThemeStorePillChrome(it) }
-            }
             TargetAdapterRegistry.forSpec(spec)?.prepareNavigationSource(navigation, density)
             navigation.post { TargetAdapterRegistry.forSpec(spec)?.prepareNavigationSource(navigation, density) }
             navigation.post { TargetAdapterRegistry.forSpec(spec)?.suppressNativeBottomChrome(navigation) }
-            if (spec.key == "qq") {
-                // Hide the replacement native chrome while its custom icon/text
-                // sizing performs the final QQ layout pass. The retained glass
-                // host remains visible and interactive during this short wait.
-                qqBottomChrome.forEach { it.visibility = View.INVISIBLE }
-                navigation.alpha = 0f
-                if (!isQqNavigationReady(navigation, slots)) return false
-            }
-
-            // A QQ colour-mode switch constructs a replacement QQTabLayout.
-            // Retain the renderer and rebind its source only after the new row
-            // is stable, preserving optical and gesture state across the swap.
+            // Preserve the renderer and gesture state when the native row is rebuilt.
             val existingHost = activeHosts[activity]?.get()
                 ?.takeIf {
                     it.isAttachedToWindow && it.parent === content
                 }
             if (existingHost != null) {
-                existingHost.rebindNavigationSource(navigation, qqBottomChrome, config)
-                qqBottomChrome.forEach { it.visibility = View.INVISIBLE }
+                existingHost.rebindNavigationSource(navigation, additionalBottomChrome, config)
                 navigation.alpha = 0f
                 if (TargetAdapterRegistry.forSpec(spec)?.navigationImmersionOverride != null) {
                     updateAdapterNavigationBarForPage(activity)
@@ -565,14 +469,8 @@ object GlassInstaller {
                 nonSelectable,
                 nativeSelectionReliable,
                 pillSource ?: navigation,
-                qqBottomChrome,
-                // The file manager's multi-select action bar is a plain row of
-                // action buttons (发送/移动/删除/更多): liquid glass panel only,
-                // no slider between slots. Its main tab bar (最近/浏览/搜索)
-                // keeps the slider between 最近 and 浏览, with the standalone
-                // search key as a plain tap target.
-                sliderEnabled = spec.key != "mi_file_manager" ||
-                    resourceEntryName(navigation) != FILE_MANAGER_ACTION_BAR_ID,
+                additionalBottomChrome,
+                sliderEnabled = true,
             ).apply {
                 // WeChat uses the same explicit tight shadow drawn by the
                 // manager bar. Do not stack Android's strongly downward-biased
@@ -640,18 +538,11 @@ object GlassInstaller {
             }
             content.addView(createdHost, hostParams)
             activeHosts[activity] = WeakReference(createdHost)
-            if (spec.key == "mi_theme") {
-                // The install-time hide already ran; force the projection to
-                // re-capture so the stale snapshot (still holding the native
-                // slider overlay) is replaced by one without it.
-                createdHost.post { createdHost.invalidateProjectionCache() }
-            }
             if (TargetAdapterRegistry.forSpec(spec)?.navigationImmersionOverride != null) {
                 updateAdapterNavigationBarForPage(activity)
             } else {
                 ensureNavigationBarImmersion(activity)
             }
-            qqBottomChrome.forEach { it.visibility = View.INVISIBLE }
             if (TargetAdapterRegistry.forSpec(spec)?.keepNavigationSourceVisible != true) {
                 navigation.alpha = 0f
             }
@@ -768,83 +659,6 @@ object GlassInstaller {
             }
         }
         return null
-    }
-
-    /** Require two identical, fully laid-out QQ rows before taking ownership. */
-    private fun isQqNavigationReady(navigation: ViewGroup, slots: Int): Boolean {
-        if (!navigation.isAttachedToWindow || navigation.width <= 0 || navigation.height <= 0) return false
-        val container = findSlotContainer(navigation, slots) ?: return false
-        if (container.childCount < slots) return false
-        var signature = 17L
-        signature = signature * 31L + navigation.width
-        signature = signature * 31L + navigation.height
-        signature = signature * 31L + container.width
-        signature = signature * 31L + container.height
-        signature = signature * 31L + container.childCount
-        for (index in 0 until slots) {
-            val child = container.getChildAt(index)
-            if (child.width <= 0 || child.height <= 0) return false
-            signature = signature * 31L + System.identityHashCode(child)
-            signature = signature * 31L + child.left
-            signature = signature * 31L + child.top
-            signature = signature * 31L + child.width
-            signature = signature * 31L + child.height
-        }
-        val state = qqReadiness[navigation]
-        if (state == null || state.signature != signature) {
-            qqReadiness[navigation] = QqReadiness(signature, 1)
-            return false
-        }
-        state.stablePasses++
-        return state.stablePasses >= 2
-    }
-
-    private fun isActiveQqNavigation(activity: Activity, navigation: ViewGroup): Boolean {
-        val root = activity.window?.decorView ?: return false
-        val rootRect = android.graphics.Rect().also(root::getGlobalVisibleRect)
-        val candidates = ArrayList<Pair<ViewGroup, android.graphics.Rect>>()
-        val stack = ArrayDeque<View>()
-        stack += root
-        while (stack.isNotEmpty()) {
-            val view = stack.removeLast()
-            if (view.javaClass.name == QQ_TAB_LAYOUT_CLASS && view is ViewGroup &&
-                view.visibility == View.VISIBLE && view.width > 0 && view.height > 0
-            ) {
-                val rect = android.graphics.Rect()
-                if (view.getGlobalVisibleRect(rect) && rect.bottom >= rootRect.top + root.height * 0.72f) {
-                    candidates += view to rect
-                }
-            }
-            if (view is ViewGroup) {
-                for (index in 0 until view.childCount) stack += view.getChildAt(index)
-            }
-        }
-        val best = candidates.minWithOrNull(
-            compareBy<Pair<ViewGroup, android.graphics.Rect>> {
-                kotlin.math.abs(rootRect.bottom - it.second.bottom)
-            }.thenBy { it.first.height },
-        )?.first
-        return best == null || best === navigation
-    }
-
-    private fun findQqBottomChrome(navigation: ViewGroup): List<View> {
-        val parent = navigation.parent as? ViewGroup ?: return emptyList()
-        val navLocation = IntArray(2).also(navigation::getLocationInWindow)
-        val matches = ArrayList<View>(2)
-        for (index in 0 until parent.childCount) {
-            val child = parent.getChildAt(index)
-            val location = IntArray(2).also(child::getLocationInWindow)
-            val sameBand = kotlin.math.abs(location[1] - navLocation[1]) <= 2 &&
-                kotlin.math.abs(child.height - navigation.height) <= 2 &&
-                child.width >= navigation.width * 0.9f
-            val topDivider = child.javaClass == View::class.java && child.height in 1..2 &&
-                child.width >= navigation.width * 0.9f &&
-                kotlin.math.abs(location[1] + child.height - navLocation[1]) <= 2
-            if ((child.javaClass.name == QQ_BOTTOM_BLUR_CLASS && sameBand) || topDivider) {
-                matches += child
-            }
-        }
-        return matches
     }
 
     private fun clearTabSelectionSurfaces(root: ViewGroup, slots: Int) {
@@ -969,33 +783,6 @@ object GlassInstaller {
         return rect
     }
 
-    internal fun fileManagerMainPillRect(navigation: ViewGroup, content: ViewGroup): Rect? {
-        if (resourceEntryName(navigation) != FILE_MANAGER_BOTTOM_NAV_ID) return null
-        val globalUnion = Rect()
-        val childRect = Rect()
-        var found = 0
-        val navWidth = navigation.width.coerceAtLeast(1)
-        val navHeight = navigation.height.coerceAtLeast(1)
-        for (index in 0 until navigation.childCount) {
-            val child = navigation.getChildAt(index) ?: continue
-            if (child.visibility != View.VISIBLE || child.width <= 0 || child.height <= 0) continue
-            if (!child.getGlobalVisibleRect(childRect)) continue
-            val looksLikeControl =
-                child.width <= (navWidth * 0.72f).roundToInt() &&
-                    child.height <= (navHeight * 0.72f).roundToInt() &&
-                    childRect.height() >= (48f * navigation.resources.displayMetrics.density).roundToInt()
-            if (!looksLikeControl) continue
-            if (found == 0) globalUnion.set(childRect) else globalUnion.union(childRect)
-            found++
-        }
-        // 最近/浏览 tab + 移动指示器 + 搜索圆形按钮，至少应有 3 个可见控制。
-        // 如果没有稳定露出这些子控件，不要退回全宽容器，否则会锁定成巨大错位底栏。
-        if (found < 3) return null
-        val contentLocation = IntArray(2).also(content::getLocationInWindow)
-        globalUnion.offset(-contentLocation[0], -contentLocation[1])
-        return globalUnion
-    }
-
     private fun isPillSettled(navigation: ViewGroup, rect: Rect, slots: Int): Boolean {
         val now = SystemClock.uptimeMillis()
         val owner = lastPillOwner?.get()
@@ -1071,7 +858,7 @@ object GlassInstaller {
                     // renderer applies the user's scale after projection.
                     if (sourceAdapter?.sourceTextSizeSp != null) {
                         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sourceAdapter.sourceTextSizeSp!!)
-                    } else if (spec.key != "qq" && sourceAdapter?.preserveNativeSourceMetrics != true) {
+                    } else if (sourceAdapter?.preserveNativeSourceMetrics != true) {
                         if (sourceAdapter?.configureSourceText(view, config, density) != true) {
                             view.textSize = config.textSize
                         }
@@ -1086,7 +873,7 @@ object GlassInstaller {
                 }
 
                 is ImageView -> if (
-                    spec.key != "qq" && sourceAdapter?.preserveNativeSourceMetrics != true &&
+                    sourceAdapter?.preserveNativeSourceMetrics != true &&
                     view.width <= 48f * density && view.height <= 48f * density
                 ) {
                     if (sourceAdapter?.configureSourceIcon(view, config, density) == true) continue
@@ -1107,45 +894,6 @@ object GlassInstaller {
         }
     }
 
-    /**
-     * QQ renders each main tab icon inside a full-slot custom View rather than.
-     * an ImageView. Use QQ's public icon-size API so only the drawable changes;
-     * scaling the full custom View would also displace its animation pivot.
-     */
-
-    private fun resizeQqTabIcons(
-        root: ViewGroup,
-        slots: Int,
-        density: Float,
-        projectedSourceScale: Float,
-        userScale: Float,
-    ) {
-        val container = findSlotContainer(root, slots) ?: return
-        val sourceIconSize = (
-            QQ_TARGET_ICON_DP * density * userScale / projectedSourceScale.coerceAtLeast(0.0001f)
-            ).toInt().coerceAtLeast(1)
-        for (index in 0 until min(container.childCount, slots)) {
-            val item = container.getChildAt(index)
-            val stack = ArrayDeque<Pair<View, Int>>()
-            stack += item to 0
-            while (stack.isNotEmpty()) {
-                val (view, depth) = stack.removeLast()
-                if (view.javaClass.name == QQ_TAB_DRAG_ANIMATION_VIEW_CLASS) {
-                    runCatching {
-                        XposedHelpers.callMethod(view, "setIconSize", sourceIconSize, sourceIconSize)
-                        view.invalidate()
-                    }
-                    break
-                }
-                if (view is ViewGroup && depth < 5) {
-                    for (childIndex in 0 until view.childCount) {
-                        stack += view.getChildAt(childIndex) to (depth + 1)
-                    }
-                }
-            }
-        }
-    }
-
     private fun clearNavigationSurfaces(root: ViewGroup) {
         val rootWidth = root.width.coerceAtLeast(root.measuredWidth).coerceAtLeast(1)
         val rootHeight = root.height.coerceAtLeast(root.measuredHeight).coerceAtLeast(1)
@@ -1161,19 +909,6 @@ object GlassInstaller {
             }
             if (view is ViewGroup && depth < 5) {
                 for (index in 0 until view.childCount) stack += view.getChildAt(index) to (depth + 1)
-            }
-        }
-    }
-
-    private fun suppressThemeStorePillChrome(pill: ViewGroup) {
-        if (pill.width <= 0) return
-        for (i in 0 until pill.childCount) {
-            val child = pill.getChildAt(i)
-            if (child.javaClass.simpleName == "OverlayView" &&
-                child.width >= pill.width / 5f &&
-                child.visibility != View.INVISIBLE
-            ) {
-                child.visibility = View.INVISIBLE
             }
         }
     }
@@ -1212,10 +947,6 @@ object GlassInstaller {
         return kotlin.math.abs(center - root.width / 2f) <= root.width * 0.16f
     }
 
-    private const val QQ_BOTTOM_BLUR_CLASS = "com.tencent.qui.quiblurview.QQBlurViewWrapper"
-    private const val QQ_TAB_LAYOUT_CLASS = "com.tencent.mobileqq.widget.QQTabLayout"
-    private const val QQ_TAB_DRAG_ANIMATION_VIEW_CLASS = "com.tencent.mobileqq.widget.TabDragAnimationView"
-    private const val QQ_TARGET_ICON_DP = 28f
 }
 
 internal object GlassInsets {

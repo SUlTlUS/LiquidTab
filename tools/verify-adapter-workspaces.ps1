@@ -1,68 +1,24 @@
 param([string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path)
-
-$base = Join-Path $RepoRoot 'app/src/main/java/io/github/offlineglass/hook/adapters'
-$specFiles = Get-ChildItem -LiteralPath $base -Recurse -Filter 'TargetSpec.kt' -File
-$keys = @()
-foreach ($file in $specFiles) {
-    $key = $file.Directory.Name
-    $text = Get-Content -LiteralPath $file.FullName -Raw -Encoding utf8
-    if ($text -notmatch ('TargetSpec\("' + [regex]::Escape($key) + '"')) {
-        throw "TargetSpec key and directory disagree: $($file.FullName)"
+$expected = @{ bilibili = 'tv.danmaku.bili'; netease = 'com.netease.cloudmusic' }
+foreach ($flavor in $expected.Keys) {
+    $root = Join-Path $RepoRoot "app/src/$flavor"
+    $adapter = Join-Path $root "java/io/github/offlineglass/hook/adapters/$flavor"
+    $spec = Get-Content -LiteralPath (Join-Path $adapter 'TargetSpec.kt') -Raw -Encoding utf8
+    if ($spec -notmatch ('TargetSpec\("' + $flavor + '",\s*"' + [regex]::Escape($expected[$flavor]) + '"')) { throw "Wrong target: $flavor" }
+    $registry = Get-Content -LiteralPath (Join-Path $root 'java/io/github/offlineglass/hook/adapters/AppAdaptation.kt') -Raw -Encoding utf8
+    $other = if ($flavor -eq 'bilibili') { 'netease' } else { 'bilibili' }
+    if ($registry -notmatch "adapters\.$flavor\.targetSpec" -or $registry -match "adapters\.$other\.") { throw "Registry isolation failed: $flavor" }
+    foreach ($rel in @('assets/xposed_scope', 'resources/META-INF/xposed/scope.list')) {
+        $packages = @(Get-Content -LiteralPath (Join-Path $root $rel) -Encoding utf8 | Where-Object { $_.Trim() })
+        if ($packages.Count -ne 1 -or $packages[0] -ne $expected[$flavor]) { throw "Wrong scope: $flavor/$rel" }
     }
-    $keys += $key
+    [xml]$xml = Get-Content -LiteralPath (Join-Path $root 'res/values/adaptation.xml') -Raw -Encoding utf8
+    $packages = @($xml.SelectNodes('/resources/array[@name="xposedscope"]/item') | ForEach-Object { $_.InnerText })
+    if ($packages.Count -ne 1 -or $packages[0] -ne $expected[$flavor]) { throw "Wrong manifest scope: $flavor" }
+    if (Test-Path -LiteralPath (Join-Path $root "java/io/github/offlineglass/hook/adapters/$other")) { throw "Opposite adapter source in $flavor" }
+    Write-Output "PASS: $flavor registry and all scopes contain only $($expected[$flavor])."
 }
-if ($keys.Count -eq 0 -or ($keys | Sort-Object -Unique).Count -ne $keys.Count) {
-    throw "Expected unique app directories, found $($keys.Count)."
-}
-
-$registry = Get-Content -LiteralPath (Join-Path $RepoRoot 'app/src/main/java/io/github/offlineglass/targets/TargetSpecRegistry.kt') -Raw -Encoding utf8
-$registryKeys = [regex]::Matches($registry, 'hook\.adapters\.([a-z0-9_]+)\.targetSpec') |
-    ForEach-Object { $_.Groups[1].Value }
-$sortedRegistryKeys = ($registryKeys | Sort-Object) -join ','
-$sortedDirectoryKeys = ($keys | Sort-Object) -join ','
-if ($sortedRegistryKeys -ne $sortedDirectoryKeys) {
-    throw 'TargetSpecRegistry and app directories disagree.'
-}
-
-$signalRegistry = Get-Content -LiteralPath (Join-Path $base 'TargetHookSignalsRegistry.kt') -Raw -Encoding utf8
-$signalKeys = [regex]::Matches($signalRegistry, 'hook\.adapters\.([a-z0-9_]+)\.hookSignals') |
-    ForEach-Object { $_.Groups[1].Value }
-foreach ($key in $signalKeys) {
-    if (-not (Test-Path -LiteralPath (Join-Path $base "$key/HookSignals.kt"))) {
-        throw "Missing HookSignals.kt for $key"
-    }
-}
-if (($signalKeys | Sort-Object -Unique).Count -ne $signalKeys.Count) {
-    throw 'Duplicate hook-signal keys.'
-}
-
-$catalog = Get-Content -LiteralPath (Join-Path $RepoRoot 'app/src/main/java/io/github/offlineglass/targets/AppCatalog.kt') -Raw -Encoding utf8
-$archiveBlock = [regex]::Match($catalog, 'archivedKeys\s*=\s*setOf\((.*?)\)', [System.Text.RegularExpressions.RegexOptions]::Singleline)
-if (-not $archiveBlock.Success) {
-    throw 'Could not read AppCatalog archived keys.'
-}
-$archivedKeys = [regex]::Matches($archiveBlock.Groups[1].Value, '"([a-z0-9_]+)"') |
-    ForEach-Object { $_.Groups[1].Value }
-$activeKeys = $registryKeys | Where-Object { $_ -notin $archivedKeys }
-$expectedPackages = @()
-foreach ($key in $activeKeys) {
-    $targetSpec = Join-Path $base "$key/TargetSpec.kt"
-    $targetText = Get-Content -LiteralPath $targetSpec -Raw -Encoding utf8
-    $packageMatch = [regex]::Match($targetText, 'TargetSpec\("' + [regex]::Escape($key) + '",\s*"([^"]+)"')
-    if (-not $packageMatch.Success) {
-        throw "Could not read target package for $key."
-    }
-    $expectedPackages += $packageMatch.Groups[1].Value
-}
-$scopeFile = Join-Path $RepoRoot 'app/src/main/assets/xposed_scope'
-$scopePackages = @(Get-Content -LiteralPath $scopeFile -Encoding utf8 | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
-if (@($expectedPackages | Sort-Object -Unique).Count -ne $expectedPackages.Count) {
-    throw 'Duplicate target package names.'
-}
-$missingPackages = @($expectedPackages | Where-Object { $_ -notin $scopePackages })
-$extraPackages = @($scopePackages | Where-Object { $_ -notin $expectedPackages })
-$duplicatePackages = @($scopePackages | Group-Object | Where-Object Count -gt 1)
-if ($missingPackages.Count -or $extraPackages.Count -or $duplicatePackages.Count) {
-    throw "LSPosed scope mismatch. Missing=[$($missingPackages -join ',')], extra=[$($extraPackages -join ',')], duplicates=[$(($duplicatePackages | ForEach-Object Name) -join ',')]."
-}
-Write-Output "PASS: $($keys.Count) app directories, $($activeKeys.Count) active apps in scope, $($signalKeys.Count) app-owned hook signal sets."
+$main = Join-Path $RepoRoot 'app/src/main'
+if (Test-Path -LiteralPath (Join-Path $main 'assets/xposed_scope')) { throw 'Shared main scope must not exist.' }
+if (@(Get-ChildItem -LiteralPath (Join-Path $main 'java/io/github/offlineglass/hook/adapters') -Recurse -Filter TargetSpec.kt).Count) { throw 'Application adapters must live in flavor source sets.' }
+Write-Output 'PASS: no shared application adapters or shared scope.'

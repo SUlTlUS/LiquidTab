@@ -761,309 +761,7 @@ internal var barVisibilityAnimating = false
 
      */
 
-    fun refreshFileManagerNavigationSource(): Boolean {
 
-        if (context.packageName != FILE_MANAGER_PACKAGE) return false
-
-        val current = navigationSource
-
-        val currentId = current?.takeIf {
-
-            it.isAttachedToWindow && it.width > 0 && it.height > 0
-
-        }?.let { viewResourceEntryName(it) }
-
-        val currentIsAuthoritative = currentId == FILE_MANAGER_ACTION_BAR_ID ||
-
-            currentId == FILE_MANAGER_BOTTOM_NAV_ID
-
-        if (currentIsAuthoritative) {
-
-            val content = parent as? ViewGroup ?: return false
-
-            val rect = if (currentId == FILE_MANAGER_BOTTOM_NAV_ID) {
-
-                GlassInstaller.fileManagerMainPillRect(current as ViewGroup, content)
-
-            } else {
-
-                GlassInstaller.floatingPillRect(current as ViewGroup, content)
-
-            } ?: return false
-
-            val params = layoutParams as? FrameLayout.LayoutParams ?: return false
-
-            val targetRight = (content.width - rect.right).coerceAtLeast(0)
-
-            val targetBottom = (content.height - rect.bottom).coerceAtLeast(0)
-
-            if (params.width == rect.width() &&
-
-                params.height == rect.height() &&
-
-                params.leftMargin == rect.left &&
-
-                params.rightMargin == targetRight &&
-
-                params.bottomMargin == targetBottom
-
-            ) return false
-
-            params.width = rect.width()
-
-            params.height = rect.height()
-
-            params.leftMargin = rect.left
-
-            params.rightMargin = targetRight
-
-            params.bottomMargin = targetBottom
-
-            layoutParams = params
-
-            requestLayout()
-
-            navigationSnapshotSignature = Long.MIN_VALUE
-
-            pendingNavigationSignature = Long.MIN_VALUE
-
-            pendingNavigationStableFrames = 0
-
-            postInvalidateOnAnimation()
-
-            return true
-
-        }
-
-        val root = rootView as? ViewGroup ?: return false
-
-        var fresh: ViewGroup? = null
-
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        stack += root to 0
-
-        var visited = 0
-
-        while (stack.isNotEmpty() && visited++ < 800) {
-
-            val (view, depth) = stack.removeLast()
-
-            if (view is ViewGroup && view !== current && view.isAttachedToWindow &&
-
-                view.width > 0 && view.height > 0 && view.visibility == View.VISIBLE &&
-
-                viewResourceEntryName(view) == FILE_MANAGER_ACTION_BAR_ID
-
-            ) {
-
-                fresh = view
-
-                break
-
-            }
-
-            if (view is ViewGroup && depth < 12) {
-
-                for (index in 0 until view.childCount) {
-
-                    stack += view.getChildAt(index) to (depth + 1)
-
-                }
-
-            }
-
-        }
-
-        if (fresh == null) {
-
-            val fallback = ArrayDeque<Pair<View, Int>>()
-
-            fallback += root to 0
-
-            visited = 0
-
-            while (fallback.isNotEmpty() && visited++ < 800) {
-
-                val (view, depth) = fallback.removeLast()
-
-                if (view is ViewGroup && view !== current && view.isAttachedToWindow &&
-
-                    view.width > 0 && view.height > 0 && view.visibility == View.VISIBLE &&
-
-                    viewResourceEntryName(view) == FILE_MANAGER_BOTTOM_NAV_ID
-
-                ) {
-
-                    fresh = view
-
-                    break
-
-                }
-
-                if (view is ViewGroup && depth < 12) {
-
-                    for (index in 0 until view.childCount) {
-
-                        fallback += view.getChildAt(index) to (depth + 1)
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        val navigation = fresh ?: return false
-
-        val content = parent as? ViewGroup
-
-        val isActionBar = viewResourceEntryName(navigation) == FILE_MANAGER_ACTION_BAR_ID
-
-        navigationSource = navigation
-
-        if (navigation.alpha != 0f) navigation.alpha = 0f
-
-        if (navigation.background != null) navigation.background = null
-
-        sliderEnabled = !isActionBar
-
-        nonSelectableIndices = if (isActionBar) emptySet() else setOf(2)
-
-        if (isActionBar) {
-
-            // Multi-select bar: bind the pill itself (not the full-width
-
-            // container) as the projection source and derive the slot count
-
-            // from its action buttons.
-
-            var pill: ViewGroup? = null
-
-            if (content != null) {
-
-                val rect = GlassInstaller.floatingPillRect(navigation, content)
-
-                if (rect != null) {
-
-                    pill = GlassInstaller.floatingPillSource(navigation, content, rect)
-
-                    val params = layoutParams as? FrameLayout.LayoutParams
-
-                    if (params != null) {
-
-                        params.width = rect.width()
-
-                        params.height = rect.height()
-
-                        params.leftMargin = rect.left
-
-                        params.rightMargin = (content.width - rect.right).coerceAtLeast(0)
-
-                        params.bottomMargin = (content.height - rect.bottom).coerceAtLeast(0)
-
-                        layoutParams = params
-
-                        requestLayout()
-
-                    }
-
-                }
-
-            }
-
-            if (pill == null) {
-
-                pill = (0 until navigation.childCount)
-
-                    .mapNotNull { navigation.getChildAt(it) as? ViewGroup }
-
-                    .firstOrNull { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
-
-            }
-
-            if (pill != null) {
-
-                navigationSource = pill
-
-                slotCount = pill.childCount.coerceIn(2, 7)
-
-            }
-
-        } else {
-
-            // Main tab row: artwork is drawn from the extracted static cache,
-
-            // so the container itself stays the extraction source. Re-pin the
-
-            // host over the whole native pill (tabs + search circle).
-
-            slotCount = 3
-
-            if (content != null) {
-
-                val rect = GlassInstaller.fileManagerMainPillRect(navigation, content)
-
-                if (rect != null) {
-
-                    val params = layoutParams as? FrameLayout.LayoutParams
-
-                    if (params != null) {
-
-                        params.width = rect.width()
-
-                        params.height = rect.height()
-
-                        params.leftMargin = rect.left
-
-                        params.rightMargin = (content.width - rect.right).coerceAtLeast(0)
-
-                        params.bottomMargin = (content.height - rect.bottom).coerceAtLeast(0)
-
-                        layoutParams = params
-
-                        requestLayout()
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        // Re-extract main-bar artwork after any re-bind; the multi-select bar
-
-        // stays on the generic snapshot path.
-
-        fmStaticIconsPopulated = false
-
-        fmLastCaptureSignature = Long.MIN_VALUE
-
-        fmStableFrames = 0
-
-        navigationSnapshotSignature = Long.MIN_VALUE
-
-        pendingNavigationSignature = Long.MIN_VALUE
-
-        pendingNavigationStableFrames = 0
-
-        postInvalidateOnAnimation()
-
-        XposedBridge.log(
-
-            "[OfflineGlass][FileManager] re-bound " +
-
-                (if (isActionBar) "action-bar" else "main-tab-row") +
-
-                " slots=$slotCount slider=$sliderEnabled",
-
-        )
-
-        return true
-
-    }
 
 
 
@@ -1346,7 +1044,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
     private var capturing = false
 
-    private var qqStaticBackdropRefreshPending = context.packageName == QQ_PACKAGE
+    private var qqStaticBackdropRefreshPending = false
 
     private var qqStaticBackdropRefreshGeneration = 0
 
@@ -1773,8 +1471,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
         navigationSource = source
 
-        suppressNativeQqBottomChrome(source, forceProbe = true)
-
         if (targetAdapter?.ownsHostNativeChrome == true) {
             appNavigationState?.suppressHostNativeChrome(source, rootView, resolveSelectedFromViewState() ?: -1)
         }
@@ -1784,8 +1480,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
         }
 
         appNavigationState?.suppressNativeChromeEarly(source)
-
-        suppressNativeMeituanTakeoutBottomBar(source)
 
         source?.let { targetAdapter?.suppressNativeBottomChrome(this, it) }
 
@@ -1822,13 +1516,11 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
         scheduleNavigationSnapshotRefresh(longArrayOf(240L, 720L, 1_500L))
 
-        requestQqStaticBackdropRefresh(160L)
-
         visibility = View.VISIBLE
 
         bringToFront()
 
-        post { logGeometryIfChanged("rebind") }
+        post { Unit }
 
         invalidate()
 
@@ -1898,21 +1590,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
     override fun onAttachedToWindow() {
 
-        if (context.packageName == MI_THEME_PACKAGE ||
 
-            context.packageName == MI_THEME_PROXY_PACKAGE
-
-        ) {
-
-            android.util.Log.i("ThemeGlassDiag", "onAttached parent=${parent?.javaClass?.simpleName}")
-
-            post {
-
-                navigationSource?.let { dumpNavigationTree(it) }
-
-            }
-
-        }
 
         super.onAttachedToWindow()
 
@@ -1949,15 +1627,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
                 maybeReloadConfig()
 
-                if (context.packageName == MI_THEME_PACKAGE ||
 
-                    context.packageName == MI_THEME_PROXY_PACKAGE
-
-                ) {
-
-                    suppressThemePillNativeIndicator()
-
-                }
 
                 // The host can remain attached while an app temporarily hides
 
@@ -2015,17 +1685,9 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
                 // artwork is extracted here once the native bar has settled.
 
-                if (context.packageName == FILE_MANAGER_PACKAGE) {
 
-                    refreshFileManagerNavigationSource()
-
-                    populateFileManagerStaticIcons()
-
-                }
 
                 val source = navigationSource
-
-                suppressNativeQqBottomChrome(source)
 
                 if (targetAdapter?.ownsHostNativeChrome == true) {
                     appNavigationState?.suppressHostNativeChrome(source, rootView, resolveSelectedFromViewState() ?: -1)
@@ -2061,9 +1723,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
                 if (!prioritizeTapTransition) appNavigationState?.onHostFrame(this)
 
-                suppressNativeMeituanTakeoutBottomBar(source)
-
-                adjustMeituanTakeoutScrollSafety()
 
                 appNavigationState?.refreshNavigationSource(this)
                 source?.let { targetAdapter?.suppressNativeBottomChrome(this, it) }
@@ -2092,11 +1751,11 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
                 releaseAncestorClipping()
 
-                if (context.packageName != QQ_PACKAGE) {
+
 
                     maybeRefreshNavigationSnapshot()
 
-                }
+
 
                 val sourceReady = source != null && source.isAttachedToWindow &&
 
@@ -2229,13 +1888,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
         if (config.backdropCapture) installCaptureLoop()
 
-        if (context.packageName == QQ_PACKAGE) {
 
-            scheduleNavigationSnapshotRefresh(longArrayOf(120L, 360L, 900L, 1_500L))
-
-            requestQqStaticBackdropRefresh(96L)
-
-        }
 
         registerConfigSyncBroadcast()
 
@@ -2269,15 +1922,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
             setRequestedFrameRate(0f)
         }
 
-        if (context.packageName == MI_THEME_PACKAGE ||
 
-            context.packageName == MI_THEME_PROXY_PACKAGE
-
-        ) {
-
-            android.util.Log.i("ThemeGlassDiag", "onDetached")
-
-        }
 
         configPollGeneration++
 
@@ -2597,7 +2242,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
     private fun usesSceneVisibilityAnimation(): Boolean =
 
         targetAdapter?.sceneVisibilityAnimation == true ||
-            context.packageName in SCENE_VISIBILITY_ANIMATION_PACKAGES
+            false
 
 
 
@@ -2659,25 +2304,7 @@ internal fun updateAnimatedVisibility(shouldShow: Boolean) {
 
         animate().cancel()
 
-        if (context.packageName == QQ_PACKAGE) {
 
-            // QQ's drawer/page layer may be added after the host. Keep the
-
-            // transition itself above every sibling without changing the
-
-            // steady-state bar geometry or its visibility decision.
-
-            bringToFront()
-
-            // Match WeChat's proven composition path: sibling draw order is
-
-            // enough here. A separate high translationZ creates a second
-
-            // RenderNode shadow which trails the host transform by a frame.
-
-            translationZ = 0f
-
-        }
 
         // SurfaceView buffers do not participate reliably in View-property
 
@@ -2783,8 +2410,6 @@ internal fun updateAnimatedVisibility(shouldShow: Boolean) {
 
                             barVisibilityAnimating = false
 
-                            restoreQqSteadyStateZ()
-
                             syncOpticalVisibilityCompanions()
 
                             postInvalidateOnAnimation()
@@ -2842,8 +2467,6 @@ internal fun updateAnimatedVisibility(shouldShow: Boolean) {
                     pendingBackdropSignature = Long.MIN_VALUE
 
                     pendingBackdropStableFrames = 0
-
-                    restoreQqSteadyStateZ()
 
                     syncOpticalVisibilityCompanions()
 
@@ -2988,13 +2611,7 @@ internal fun updateAnimatedVisibility(shouldShow: Boolean) {
 
 
 
-    private fun restoreQqSteadyStateZ() {
 
-        if (context.packageName != QQ_PACKAGE) return
-
-        translationZ = 0f
-
-    }
 
 
 
@@ -3003,12 +2620,7 @@ internal fun updateAnimatedVisibility(shouldShow: Boolean) {
 internal fun syncOpticalVisibilityCompanions() {
         if (appNavigationState?.syncVisibilityCompanion(this, selectedIndex) == true) return
 
-        if (targetAdapter?.usesOpticalSurfacePipeline != true &&
-            targetAdapter?.retainsOpticalSurfaceWhenBarHidden != true &&
-
-            context.packageName != MEITUAN_TAKEOUT_PACKAGE
-
-        ) return
+        if (targetAdapter?.usesOpticalSurfacePipeline != true && targetAdapter?.retainsOpticalSurfaceWhenBarHidden != true) return
 
         val visibleDuringTransition = appNavigationState?.opticalSurfaceVisibleDuringTransition(
             visibility, alpha,
@@ -3144,15 +2756,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
 
-        if (context.packageName == MI_THEME_PACKAGE ||
 
-            context.packageName == MI_THEME_PROXY_PACKAGE
-
-        ) {
-
-            android.util.Log.i("ThemeGlassDiag", "onSizeChanged ${w}x${h} old=${oldw}x${oldh}")
-
-        }
 
         super.onSizeChanged(w, h, oldw, oldh)
 
@@ -3180,9 +2784,6 @@ internal fun syncOpticalVisibilityCompanions() {
 
         }
 
-        requestQqStaticBackdropRefresh(64L)
-
-        logGeometryIfChanged("size")
 
     }
 
@@ -3210,13 +2811,10 @@ internal fun syncOpticalVisibilityCompanions() {
 
         scheduleNavigationSnapshotRefresh(longArrayOf(240L, 720L, 1_500L))
 
-        requestQqStaticBackdropRefresh(220L)
-
-        logGeometryIfChanged("config-now", force = true)
 
         listOf(16L, 80L, 180L, 360L, 720L).forEach { delay ->
 
-            postDelayed({ logGeometryIfChanged("config+$delay", force = true) }, delay)
+            postDelayed({ Unit }, delay)
 
         }
 
@@ -3254,8 +2852,6 @@ internal fun syncOpticalVisibilityCompanions() {
 
                 invalidate()
 
-                logGeometryIfChanged("$reason+$delay", force = true)
-
             }, delay)
 
         }
@@ -3274,7 +2870,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
         // re-captures so the freshly themed native pixels reach the caches.
 
-        if (context.packageName != QQ_PACKAGE && targetAdapter?.supportsScheduledNavigationSnapshotRefresh != true) return
+        if (targetAdapter?.supportsScheduledNavigationSnapshotRefresh != true) return
 
         val generation = ++navigationRefreshGeneration
 
@@ -3300,45 +2896,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-    private fun requestQqStaticBackdropRefresh(delayMs: Long = 0L) {
 
-        if (context.packageName != QQ_PACKAGE) return
-
-        val generation = ++qqStaticBackdropRefreshGeneration
-
-        liveBackdropSignature = Long.MIN_VALUE
-
-        pendingBackdropSignature = Long.MIN_VALUE
-
-        pendingBackdropStableFrames = 0
-
-        if (delayMs <= 0L) {
-
-            qqStaticBackdropRefreshPending = false
-
-            postInvalidateOnAnimation()
-
-            return
-
-        }
-
-        postDelayed({
-
-            if (!isAttachedToWindow || generation != qqStaticBackdropRefreshGeneration) return@postDelayed
-
-            qqStaticBackdropRefreshPending = false
-
-            liveBackdropSignature = Long.MIN_VALUE
-
-            pendingBackdropSignature = Long.MIN_VALUE
-
-            pendingBackdropStableFrames = 0
-
-            postInvalidateOnAnimation()
-
-        }, delayMs)
-
-    }
 
 
 
@@ -3346,7 +2904,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
         super.onLayout(changed, left, top, right, bottom)
 
-        if (changed) logGeometryIfChanged("layout")
+        if (changed) Unit
 
     }
 
@@ -3389,11 +2947,11 @@ internal fun syncOpticalVisibilityCompanions() {
 
         val perfT1 = System.nanoTime()
 
-        if (context.packageName != QQ_PACKAGE) {
+
 
             updateDetectedContentTheme()
 
-        }
+
 
         // MyRecentPlayActivity has no navigation row. Its tiny host exists
 
@@ -3955,8 +3513,6 @@ internal fun syncOpticalVisibilityCompanions() {
                     prioritizePageTransition = false,
                 )
 
-                requestQqStaticBackdropRefresh(120L)
-
             }
 
         }
@@ -4039,8 +3595,6 @@ internal fun syncOpticalVisibilityCompanions() {
             }
 
         }
-
-        if (context.packageName == QQ_PACKAGE) drawQqBadgeOverlay(canvas)
 
         glassDispatchPerfRecord(System.nanoTime() - dispatchPerfT0)
 
@@ -4150,39 +3704,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
 
-        if (context.packageName == MI_THEME_PACKAGE ||
 
-            context.packageName == MI_THEME_PROXY_PACKAGE
-
-        ) {
-
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-
-                android.util.Log.i(
-
-                    "ThemeGlassDiag",
-
-                    "dispatch DOWN x=${event.x} y=${event.y} host=${width}x${height} " +
-
-                        "slots=$slotCount vis=$visibility alpha=$alpha " +
-
-                        "attached=$isAttachedToWindow parent=${parent?.javaClass?.simpleName} " +
-
-                        "index=${parent?.let { (it as? ViewGroup)?.indexOfChild(this) }} " +
-
-                        "src=${navigationSource?.javaClass?.simpleName} " +
-
-                        "src=${navigationSource?.width}x${navigationSource?.height} " +
-
-                        "sel=$selectionRect gesture=$indicatorGestureActive " +
-
-                        "slider=$sliderEnabled",
-
-                )
-
-            }
-
-        }
 
         if (slotCount <= 0 || width <= 0) return super.dispatchTouchEvent(event)
 
@@ -4714,81 +4236,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-    private fun logGeometryIfChanged(reason: String, force: Boolean = false) {
 
-        if (context.packageName != QQ_PACKAGE) return
-
-        val hostLocation = IntArray(2).also { runCatching { getLocationInWindow(it) } }
-
-        val source = navigationSource
-
-        val sourceLocation = IntArray(2).also { location ->
-
-            source?.let { runCatching { it.getLocationInWindow(location) } }
-
-        }
-
-        val params = layoutParams as? FrameLayout.LayoutParams
-
-        val transform = source?.takeIf { it.width > 0 && it.height > 0 }?.let(::sourceTransform)
-
-        val snapshot = navigationSnapshot?.takeUnless(Bitmap::isRecycled)
-
-        val uiNight = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-
-        val signature = buildString {
-
-            append("reason=").append(reason)
-
-            append(" ui=").append(uiNight)
-
-            append(" host=").append(hostLocation[0]).append(',').append(hostLocation[1])
-
-                .append(' ').append(width).append('x').append(height)
-
-            append(" frame=").append(left).append(',').append(top).append(',').append(right).append(',').append(bottom)
-
-            append(" lp=").append(params?.width).append('x').append(params?.height)
-
-                .append(" bm=").append(params?.bottomMargin)
-
-            append(" source=").append(source?.javaClass?.name)
-
-                .append('@').append(sourceLocation[0]).append(',').append(sourceLocation[1])
-
-                .append(' ').append(source?.width).append('x').append(source?.height)
-
-                .append(" attached=").append(source?.isAttachedToWindow)
-
-            append(" snapshot=").append(snapshot?.width).append('x').append(snapshot?.height)
-
-            append(" navNorm=").append(lastNavigationNormalization)
-
-            append(" transform=").append(transform?.scale).append(',').append(transform?.dx).append(',').append(transform?.dy)
-
-            append(" indicator=").append(indicatorPosition).append('/').append(selectedIndex)
-
-            append(" live=").append(liveBackdropActive).append('/').append(liveBackdropNode.hasDisplayList())
-
-            append(" effects=").append(outerGlassEffect != null).append('/').append(tabsBackdropEffect != null)
-
-            append(" shaders=").append(outerLensShader != null).append('/')
-
-                .append(combinedOuterLensShader != null).append('/').append(indicatorLensShader != null)
-
-        }
-
-        val stableSignature = signature.substringAfter(' ')
-
-        if (!force && stableSignature == lastGeometryLogSignature) return
-
-        lastGeometryLogSignature = stableSignature
-
-        Log.i(DIAGNOSTIC_TAG, signature)
-
-        XposedBridge.log("[$DIAGNOSTIC_TAG] $signature")
-
-    }
 
 
 
@@ -4875,78 +4323,6 @@ internal fun syncOpticalVisibilityCompanions() {
         pendingNavigationStableFrames = 0
 
         val generation = ++sourceSizingGeneration
-
-        if (!resizeSourceAfterSettle || context.packageName != QQ_PACKAGE) return
-
-
-
-        // QQ applies night resources, rebuilds custom icon Views, and lays the
-
-        // row out in separate passes. Reapplying our user scale in the middle of
-
-        // those passes is what produced the permanently compressed/overlapping
-
-        // row. Wait for three identical layout frames and then size it once.
-
-        var previousSignature = Long.MIN_VALUE
-
-        var stableFrames = 0
-
-        fun awaitStableSource() {
-
-            if (generation != sourceSizingGeneration || !isAttachedToWindow) return
-
-            val signature = navigationLayoutSignature(navigationSource)
-
-            if (signature != Long.MIN_VALUE && signature == previousSignature) {
-
-                stableFrames++
-
-            } else {
-
-                previousSignature = signature
-
-                stableFrames = if (signature == Long.MIN_VALUE) 0 else 1
-
-            }
-
-            if (stableFrames >= SOURCE_STABLE_FRAMES &&
-
-                SystemClock.uptimeMillis() - transitionStart >= SOURCE_RESIZE_DELAY_MS
-
-            ) {
-
-                applyLiveNavigationSizing()
-
-                // setIconSize/textSize may legitimately request one final QQ
-
-                // layout. The retained host/backdrop stays visible throughout.
-
-                postOnAnimation {
-
-                    pendingBackdropSignature = Long.MIN_VALUE
-
-                    pendingBackdropStableFrames = 0
-
-                    navigationSnapshotFrozenUntil = SystemClock.uptimeMillis() + SOURCE_POST_RESIZE_SETTLE_MS
-
-                    pendingNavigationSignature = Long.MIN_VALUE
-
-                    pendingNavigationStableFrames = 0
-
-                    invalidate()
-
-                }
-
-            } else {
-
-                postOnAnimation { awaitStableSource() }
-
-            }
-
-        }
-
-        postOnAnimation { awaitStableSource() }
 
     }
 
@@ -5082,21 +4458,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
         if (targetAdapter?.skipNavigationSnapshot == true) return
 
-        if (context.packageName == FILE_MANAGER_PACKAGE && fmStaticIconsPopulated) {
 
-            // The main tab row draws from the extracted static cache; the
-
-            // full-width container snapshot is never displayed, so skip the
-
-            // capture walk entirely once the artwork is populated.
-
-            pendingNavigationSignature = Long.MIN_VALUE
-
-            pendingNavigationStableFrames = 0
-
-            return
-
-        }
 
         if (appNavigationState?.retainBackdropDuringTransition(SystemClock.uptimeMillis()) == true &&
 
@@ -5196,11 +4558,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
         runCatching {
 
-            val snapshotHeight = if (context.packageName == QQ_PACKAGE) {
-
-                min(source.height, (QQ_SOURCE_ROW_HEIGHT_DP * density).roundToInt().coerceAtLeast(1))
-
-            } else {
+            val snapshotHeight = run {
 
                 source.height
 
@@ -5244,13 +4602,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
             }
 
-            val captureAccepted = if (context.packageName == QQ_PACKAGE) {
-
-                captureNormalizedQqNavigation(source, target)
-
-                true
-
-            } else if (appNavigationState?.captureNavigation(source, target) == true) {
+            val captureAccepted = if (appNavigationState?.captureNavigation(source, target) == true) {
 
                 true
 
@@ -5340,8 +4692,6 @@ internal fun syncOpticalVisibilityCompanions() {
                 appNavigationState?.onNavigationSnapshotReady(it, slotCount)
             }
 
-            logGeometryIfChanged("snapshot", force = true)
-
             if (targetAdapter?.redrawSurfaceAfterNavigationCapture == true &&
                 opticalSurfaceSurfacePipelineActive
             ) {
@@ -5396,105 +4746,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
      */
 
-    private fun populateFileManagerStaticIcons() {
 
-        if (fmStaticIconsPopulated || context.packageName != FILE_MANAGER_PACKAGE) return
-
-        val source = navigationSource as? ViewGroup ?: return
-
-        if (!source.isAttachedToWindow || source.width <= 0 || source.height <= 0) return
-
-        if (viewResourceEntryName(source) != FILE_MANAGER_BOTTOM_NAV_ID) {
-
-            fmStableFrames = 0
-
-            return
-
-        }
-
-        val tabs = (0 until source.childCount).mapNotNull { source.getChildAt(it) as? ViewGroup }
-
-            .filter { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
-
-        val search = (0 until source.childCount).mapNotNull { source.getChildAt(it) as? ImageView }
-
-            .filter { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
-
-            .maxByOrNull { it.width * it.height }
-
-        if (tabs.size < 2 || search == null) {
-
-            fmStableFrames = 0
-
-            return
-
-        }
-
-        var signature = search.width * 31L + search.height
-
-        for (tab in tabs) signature = signature * 31 + tab.width * 31L + tab.height
-
-        if (signature != fmLastCaptureSignature) {
-
-            fmLastCaptureSignature = signature
-
-            fmStableFrames = 0
-
-            return
-
-        }
-
-        if (fmStableFrames < 2) {
-
-            fmStableFrames++
-
-            return
-
-        }
-
-        runCatching {
-
-            val captured = ArrayList<Bitmap>(3)
-
-            for (view in tabs + search) {
-
-                val savedAlpha = view.alpha
-
-                if (savedAlpha < 0.01f) view.alpha = 1f
-
-                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-
-                view.draw(Canvas(bitmap))
-
-                if (savedAlpha < 0.01f) view.alpha = savedAlpha
-
-                captured += bitmap
-
-            }
-
-            for (index in 0 until minOf(captured.size, fmStaticSlots.size)) {
-
-                fmStaticSlots[index]?.takeUnless(Bitmap::isRecycled)?.recycle()
-
-                fmStaticSlots[index] = captured[index]
-
-            }
-
-            fmStaticIconsPopulated = true
-
-            postInvalidateOnAnimation()
-
-            XposedBridge.log(
-
-                "[OfflineGlass][FileManager] populated main-bar icons " +
-
-                    "tabs=${tabs.size} search=${search.width}x${search.height}",
-
-            )
-
-        }
-
-    }
 
 
 
@@ -6082,31 +5334,49 @@ internal fun syncOpticalVisibilityCompanions() {
 
         // fixed slot coordinate space when drawing, never back into QQ Views.
 
-        if (context.packageName == QQ_PACKAGE) invalidate()
-
     }
 
 
 
     private fun drawNavigationSource(canvas: Canvas) {
 
+        drawNavigationPanelBackground(canvas)
+        // Navigation is drawn after onDraw's panel clip has been restored.
+        // Native theme strips must share the glass silhouette as well.
+        val navigationSave = canvas.save()
+        try {
+            canvas.clipPath(clipPath)
+            drawClippedNavigationSource(canvas)
+        } finally {
+            canvas.restoreToCount(navigationSave)
+        }
+
+    }
+
+    private fun drawNavigationPanelBackground(canvas: Canvas) {
+        val saved = canvas.save()
+        try {
+            // Same spring-driven transform and pivot as onDraw's glass panel.
+            // Clip after scaling so the skin reaches the expanded silhouette.
+            canvas.scale(outerPanelScale, outerPanelScale, width / 2f, height / 2f)
+            canvas.clipPath(clipPath)
+            appNavigationState?.drawNavigationBackground(canvas, adapterNavigationFrame(1f), navigationSource)
+        } finally {
+            canvas.restoreToCount(saved)
+        }
+    }
+
+    private fun drawClippedNavigationSource(canvas: Canvas) {
+
         val heightScale = (height / (64f * density)).coerceIn(0.875f, 1f)
 
         appNavigationState?.prepare(navigationSource) { delay, action -> postDelayed(action, delay) }
 
-        if (context.packageName == QQ_PACKAGE && hasQqStaticIcons()) {
-
-            drawQqStaticNavigation(canvas, extraScale = heightScale)
-
-        } else if (targetAdapter?.ownsNavigationDrawing == true && appNavigationState?.readyForDrawing != false) {
+        if (targetAdapter?.ownsNavigationDrawing == true && appNavigationState?.readyForDrawing != false) {
 
             drawAdapterNavigation(canvas, extraScale = heightScale)
 
-        } else if (context.packageName == FILE_MANAGER_PACKAGE && fmStaticIconsPopulated) {
-
-            drawFileManagerNavigation(canvas, extraScale = heightScale)
-
-        } else {
+        } else
 
             drawNavigationContent(
 
@@ -6122,11 +5392,11 @@ internal fun syncOpticalVisibilityCompanions() {
 
                 // applied on top.
 
-                tintBySelection = context.packageName == QQ_PACKAGE,
+                tintBySelection = false,
 
             )
 
-        }
+
 
         appNavigationState?.drawAppBadgeOverlay(canvas, this, heightScale)
 
@@ -6138,13 +5408,11 @@ internal fun syncOpticalVisibilityCompanions() {
 
     private fun drawScaledNavigationSource(canvas: Canvas, contentScale: Float) {
 
+        drawNavigationPanelBackground(canvas)
+
         val scaledContent = contentScale * (height / (64f * density)).coerceIn(0.875f, 1f)
 
-        if (context.packageName == QQ_PACKAGE && hasQqStaticIcons()) {
-
-            drawQqStaticNavigation(canvas, extraScale = scaledContent)
-
-        } else if (targetAdapter?.ownsNavigationDrawing == true && appNavigationState?.readyForDrawing != false) {
+        if (targetAdapter?.ownsNavigationDrawing == true && appNavigationState?.readyForDrawing != false) {
 
             drawAdapterNavigation(
                 canvas,
@@ -6154,11 +5422,7 @@ internal fun syncOpticalVisibilityCompanions() {
                 ),
             )
 
-        } else if (context.packageName == FILE_MANAGER_PACKAGE && fmStaticIconsPopulated) {
-
-            drawFileManagerNavigation(canvas, extraScale = scaledContent)
-
-        } else {
+        } else
 
             drawNavigationContent(
 
@@ -6176,7 +5440,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
             )
 
-        }
+
 
         appNavigationState?.drawAppBadgeOverlay(canvas, this, scaledContent)
 
@@ -6422,16 +5686,10 @@ internal fun syncOpticalVisibilityCompanions() {
 
         val projectionCompensation = when (context.packageName) {
 
-            QQ_PACKAGE -> (QQ_TARGET_ICON_DP / QQ_NATIVE_ICON_DP) * config.iconScale /
-
-                transform.scale.coerceAtLeast(0.0001f)
-
-            context.packageName.takeIf { targetAdapter?.nativeNavigationDrawsInSourceSpace == true } ->
+context.packageName.takeIf { targetAdapter?.nativeNavigationDrawsInSourceSpace == true } ->
                 config.iconScale / transform.scale.coerceAtLeast(0.0001f)
 
-            MEITUAN_TAKEOUT_PACKAGE -> config.iconScale / transform.scale.coerceAtLeast(0.0001f)
-
-            context.packageName.takeIf { targetAdapter?.projectedNavigationScale != 1f } ->
+context.packageName.takeIf { targetAdapter?.projectedNavigationScale != 1f } ->
                 (config.iconScale * (targetAdapter?.projectedNavigationScale ?: 1f)) /
                     transform.scale.coerceAtLeast(0.0001f)
 
@@ -6993,91 +6251,9 @@ internal fun syncOpticalVisibilityCompanions() {
 
         // switch and keeps the pill's selection state in sync with the glass.
 
-        if (context.packageName == MI_THEME_PACKAGE ||
 
-            context.packageName == MI_THEME_PROXY_PACKAGE
 
-        ) {
 
-            val source = navigationSource
-
-            if (source != null && source.isAttachedToWindow && source.width > 0 &&
-
-                source.height > 0
-
-            ) {
-
-                val x = source.width * (index + 0.5f) / slotCount
-
-                val y = source.height / 2f
-
-                val now = SystemClock.uptimeMillis()
-
-                listOf(
-
-                    MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0),
-
-                    MotionEvent.obtain(now, now + 48L, MotionEvent.ACTION_UP, x, y, 0),
-
-                ).forEach { event ->
-
-                    runCatching { source.dispatchTouchEvent(event) }
-
-                    event.recycle()
-
-                }
-
-                selectedIndex = index.coerceIn(0, slotCount - 1)
-
-                selectionInitialized = true
-
-                postInvalidateOnAnimation()
-
-                postDelayed({ postInvalidateOnAnimation() }, 80L)
-
-                return
-
-            }
-
-        }
-
-        if (context.packageName == FILE_MANAGER_PACKAGE && sliderEnabled) {
-
-            // Main tab row: 最近/浏览 are the first two children of the
-
-            // bottom_navigation_container; the standalone search circle is its
-
-            // largest ImageView child (the container also hosts the selection
-
-            // indicator View, so plain child indexing would mis-map the tap).
-
-            val fmSource = navigationSource as? ViewGroup ?: return
-
-            val target = if (index < 2) {
-
-                fmSource.getChildAtOrNull(index)
-
-            } else if (index == 2) {
-
-                (0 until fmSource.childCount).mapNotNull { fmSource.getChildAt(it) as? ImageView }
-
-                    .firstOrNull { it.width > 0 && it.height > 0 }
-
-            } else {
-
-                null
-
-            }
-
-            if (target?.performClick() == true) {
-
-                afterNativeNavigationClick()
-
-                return
-
-            }
-
-        }
 
         val container = findSlotContainer() ?: return
 
@@ -7137,16 +6313,9 @@ internal fun syncOpticalVisibilityCompanions() {
 
     private fun afterNativeNavigationClick() {
 
-        if (context.packageName == QQ_PACKAGE) {
 
-            requestQqStaticBackdropRefresh(120L)
 
-            return
-
-        }
-
-        val settleMs = if (context.packageName == MEITUAN_TAKEOUT_PACKAGE) MEITUAN_SELECTION_SETTLE_MS
-            else targetAdapter?.selectionSettleMs ?: 0L
+        val settleMs = targetAdapter?.selectionSettleMs ?: 0L
         if (settleMs <= 0L) return
 
         navigationSnapshotFrozenUntil = SystemClock.uptimeMillis() + settleMs
@@ -7655,39 +6824,7 @@ internal fun hasUsableBackdrop(): Boolean =
 
         // software-snapshot backdrop, which never re-submits page layers.
 
-        if (context.packageName == MEITUAN_TAKEOUT_PACKAGE) {
 
-            if (liveBackdropActive || liveBackdropNode.hasDisplayList()) {
-
-                android.util.Log.i(
-
-                    "WmGlassDiag",
-
-                    "liveBackdropOff: tab=$selectedIndex, dropping RenderNode scene",
-
-                )
-
-                liveBackdropActive = false
-
-                liveBackdropNode.setRenderEffect(null)
-
-                liveBackdropNode.discardDisplayList()
-
-                liveBackdropSignature = Long.MIN_VALUE
-
-                pendingBackdropSignature = Long.MIN_VALUE
-
-                pendingBackdropStableFrames = 0
-
-                configureGlassEffects()
-
-                invalidate()
-
-            }
-
-            return false
-
-        }
 
         if (!isHardwareAccelerated || width <= 0 || height <= 0) return false
 
@@ -8668,7 +7805,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
             }
 
-            if (context.packageName == QQ_PACKAGE || targetAdapter?.indicatorInnerShadow == true) {
+            if (targetAdapter?.indicatorInnerShadow == true) {
 
                 drawIndicatorInnerShadow(canvas, radius)
 
@@ -8816,11 +7953,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
             drawingHiddenNavigationForOptics = targetAdapter?.usesNavigationOpticalMix == true
 
-            if (targetAdapter?.drawsNavigationInOptics == true ||
-
-                (context.packageName == QQ_PACKAGE && hasQqStaticIcons())
-
-            ) {
+            if (targetAdapter?.drawsNavigationInOptics == true) {
 
                 // WeChat's native TabIconView already supplies the correct selected
 
@@ -9264,219 +8397,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
      */
     /** Keep Weibo's independent reward envelope above the floating bar. */
-    private fun suppressNativeMeituanTakeoutBottomBar(source: ViewGroup?) {
 
-        if (context.packageName != MEITUAN_TAKEOUT_PACKAGE || source == null) return
-
-        // The app's native scroll-show can fade the TitleIndicator back in on
-
-        // the order/profile pages; install-time alpha=0 is never re-asserted
-
-        // elsewhere, so enforce it every pass like the other adapters.
-
-        if (source.alpha != 0f) source.alpha = 0f
-
-        // Hierarchy (from uiautomator dump):
-
-        //   content
-
-        //   ├── pager_container                       [full width, stops above the bar]
-
-        //   ├── navigation_bar_margin_layout_container [opaque native strip]
-
-        //   ├── indicator_bg_container                [TitleIndicator + tab_line]
-
-        //   └── GlassHostLayout (this host)
-
-        // 1) Make every wrapper between TitleIndicator and the activity content
-
-        //    transparent. These strips only span the bottom band, so clearing
-
-        //    them never touches page content.
-
-        var node: ViewGroup? = source.parent as? ViewGroup
-
-        var guard = 0
-
-        while (node != null && guard++ < 6 && node.id != android.R.id.content) {
-
-            if (node.background != null) {
-
-                meituanTakeoutChainRestoreCount++
-
-                node.background = null
-
-            }
-
-            if (node.backgroundTintList != null) node.backgroundTintList = null
-
-            if (node.foreground != null) node.foreground = null
-
-            // Sibling decoration layers (tab_line, home indicator paints) that
-
-            // live inside the same strip container.
-
-            for (index in 0 until node.childCount) {
-
-                val layer = node.getChildAt(index)
-
-                if (layer === source || layer === this) continue
-
-                if (layer.background != null) layer.background = null
-
-                if (layer.foreground != null) layer.foreground = null
-
-            }
-
-            node = node.parent as? ViewGroup
-
-        }
-
-        // 2) Extend the page pager to the window bottom. Meituan Takeout
-
-        //    reserves the native bar's height inside pager_container, so once
-
-        //    the native strip is transparent the reserved band exposes the
-
-        //    window background ("white residual bar" over the feed). Restore
-
-        //    full-bleed like the Meituan main app's id="main" treatment.
-
-        val content = node as? ViewGroup ?: (source.rootView.findViewById<ViewGroup>(android.R.id.content))
-
-        if (content != null) {
-
-            for (index in 0 until content.childCount) {
-
-                val child = content.getChildAt(index)
-
-                if (child === this || child === source) continue
-
-                val idName = runCatching {
-
-                    if (child.id == View.NO_ID) null else child.resources.getResourceEntryName(child.id)
-
-                }.getOrNull() ?: continue
-
-                if (idName != "pager_container") continue
-
-                val params = child.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
-
-                var changed = false
-
-                if (params.height != ViewGroup.LayoutParams.MATCH_PARENT) {
-
-                    params.height = ViewGroup.LayoutParams.MATCH_PARENT
-
-                    changed = true
-
-                    meituanTakeoutPagerRestoreCount++
-
-                }
-
-                if (params.bottomMargin != 0) {
-
-                    params.bottomMargin = 0
-
-                    changed = true
-
-                }
-
-                if (changed) {
-
-                    child.layoutParams = params
-
-                    child.requestLayout()
-
-                    content.requestLayout()
-
-                }
-
-                break
-
-            }
-
-        }
-
-        // 3) The white residual band is painted by indicator_bg_container, a
-
-        //    sibling branch under content (it hosts the tab_line hairline; the
-
-        //    TitleIndicator itself lives under navigation_bar_margin_layout_
-
-        //    container). The parent-chain walk above never reaches it.
-
-        //    On the promotion tabs (神券/活动) the app re-applies the strip's
-
-        //    background every few frames, so per-frame clearing raced with the
-
-        //    re-apply and produced a flickering white band. Make the container
-
-        //    INVISIBLE instead: an invisible view never paints, no matter how
-
-        //    often the app swaps its background. Clicks are unaffected - the
-
-        //    glass host sits above it and forwards synthesized touches to the
-
-        //    TitleIndicator itself.
-
-        if (content != null) {
-
-            for (index in 0 until content.childCount) {
-
-                val sibling = content.getChildAt(index)
-
-                if (sibling === this || sibling === source) continue
-
-                if (meituanTakeoutIdName(sibling) != "indicator_bg_container") continue
-
-                meituanTakeoutIndicatorBg = sibling
-
-                if (sibling.visibility == View.VISIBLE) {
-
-                    meituanTakeoutBgRestoreCount++
-
-                    sibling.visibility = View.INVISIBLE
-
-                }
-
-                if (sibling is ViewGroup) {
-
-                    for (childIndex in 0 until sibling.childCount) {
-
-                        val inner = sibling.getChildAt(childIndex)
-
-                        if (inner !== source && meituanTakeoutIdName(inner) == "tab_line" &&
-
-                            inner.visibility == View.VISIBLE
-
-                        ) {
-
-                            meituanTakeoutTabLineRestoreCount++
-
-                            inner.visibility = View.INVISIBLE
-
-                        }
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        val now = SystemClock.uptimeMillis()
-
-        if (now - meituanTakeoutSuppressDiagAt > 10_000L) {
-
-            meituanTakeoutSuppressDiagAt = now
-
-            logMeituanTakeoutSuppressDiag(source)
-
-        }
-
-    }
 
 
 
@@ -9735,179 +8656,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
 
 
-    private fun adjustMeituanTakeoutScrollSafety() {
 
-        if (context.packageName != MEITUAN_TAKEOUT_PACKAGE || width <= 0 || height <= 0) return
-
-        val onProfile = selectedIndex == MEITUAN_TAKEOUT_PROFILE_INDEX
-
-        val now = SystemClock.uptimeMillis()
-
-        if (onProfile && now - lastMeituanTakeoutScrollProbe < MEITUAN_TAKEOUT_SCROLL_PROBE_INTERVAL_MS) return
-
-        lastMeituanTakeoutScrollProbe = now
-
-
-
-        if (!onProfile) {
-
-            for ((view, base) in meituanTakeoutScrollBasePaddings) {
-
-                if (!view.isAttachedToWindow) continue
-
-                if (view.paddingLeft != base[0] || view.paddingTop != base[1] ||
-
-                    view.paddingRight != base[2] || view.paddingBottom != base[3]
-
-                ) {
-
-                    view.setPadding(base[0], base[1], base[2], base[3])
-
-                    view.requestLayout()
-
-                }
-
-            }
-
-            return
-
-        }
-
-
-
-        // While the bar is scroll-hidden on this page, keep the last applied
-
-        // padding so the layout does not jump when the bar reappears.
-
-        val hostRect = Rect()
-
-        if (!getGlobalVisibleRect(hostRect)) return
-
-        val gap = globalGlassBottomGapPx(this)
-
-        val wantedItemBottom = hostRect.top - gap
-
-
-
-        val candidates = ArrayList<ViewGroup>()
-
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        stack += (rootView as? ViewGroup ?: return) to 0
-
-        while (stack.isNotEmpty()) {
-
-            val (view, depth) = stack.removeLast()
-
-            if (view === this || view === navigationSource) continue
-
-            if (view is ViewGroup) {
-
-                val className = view.javaClass.name
-
-                val scrollLike = className.contains("ScrollView") ||
-
-                    className.contains("RecyclerView") ||
-
-                    className.contains("NestedScroll")
-
-                if (scrollLike && view.visibility == View.VISIBLE) {
-
-                    val rect = Rect()
-
-                    if (view.getGlobalVisibleRect(rect) && rect.top < hostRect.top &&
-
-                        rect.bottom > hostRect.top
-
-                    ) {
-
-                        if (candidates.none { isDescendantOf(view, it) }) {
-
-                            candidates += view
-
-                        }
-
-                    }
-
-                }
-
-                if (depth < 28) {
-
-                    for (index in view.childCount - 1 downTo 0) {
-
-                        stack += view.getChildAt(index) to depth + 1
-
-                    }
-
-                }
-
-            }
-
-        }
-
-
-
-        val active = HashSet<View>(candidates)
-
-        for ((view, base) in meituanTakeoutScrollBasePaddings) {
-
-            if (!view.isAttachedToWindow || view in active) continue
-
-            if (view.paddingLeft != base[0] || view.paddingTop != base[1] ||
-
-                view.paddingRight != base[2] || view.paddingBottom != base[3]
-
-            ) {
-
-                view.setPadding(base[0], base[1], base[2], base[3])
-
-                view.requestLayout()
-
-            }
-
-        }
-
-        for (view in candidates) {
-
-            val rect = Rect()
-
-            if (!view.getGlobalVisibleRect(rect)) continue
-
-            val base = meituanTakeoutScrollBasePaddings.getOrPut(view) {
-
-                intArrayOf(
-
-                    view.paddingLeft,
-
-                    view.paddingTop,
-
-                    view.paddingRight,
-
-                    view.paddingBottom,
-
-                )
-
-            }
-
-            val required = (rect.bottom - wantedItemBottom).coerceAtLeast(base[3])
-
-            if (view.paddingLeft != base[0] || view.paddingTop != base[1] ||
-
-                view.paddingRight != base[2] || view.paddingBottom != required
-
-            ) {
-
-                view.setPadding(base[0], base[1], base[2], required)
-
-                view.clipToPadding = false
-
-                view.requestLayout()
-
-            }
-
-        }
-
-    }
 
 
 
@@ -9987,11 +8736,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
     private fun updateOpticalSurfaceSurfaceRenderer(enabled: Boolean) {
 
-        if (targetAdapter?.usesOpticalSurfacePipeline != true && targetAdapter?.usesDirectOpticalBackdropMode != true &&
-
-            context.packageName != MEITUAN_TAKEOUT_PACKAGE
-
-        ) return
+        if (targetAdapter?.usesOpticalSurfacePipeline != true && targetAdapter?.usesDirectOpticalBackdropMode != true) return
 
         val compositorEnabled = enabled && !config.solidBarEnabled && config.backdropCapture &&
             (targetAdapter?.keepsOpticalSurfaceDuringBarAnimation == true || !barVisibilityAnimating)
@@ -10355,10 +9100,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
                             }
                             val stripChanged = previous == null || previous.isRecycled ||
                                 !previous.sameAs(target)
-                            if (context.packageName == MEITUAN_TAKEOUT_PACKAGE ||
-                                targetAdapter?.countsOpticalCompositorCopies == true ||
-                                targetAdapter?.usesOpticalSurfacePipeline == true
-                            ) {
+                            if (targetAdapter?.countsOpticalCompositorCopies == true || targetAdapter?.usesOpticalSurfacePipeline == true) {
                                 compositorSurfaceCopyCount++
                                 if (stripChanged) {
                                     compositorSurfaceStaticStreak = 0
@@ -11092,87 +9834,7 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
 
      */
 
-    private fun suppressNativeQqBottomChrome(source: ViewGroup?, forceProbe: Boolean = false) {
 
-        if (context.packageName != QQ_PACKAGE || source == null) return
-
-        if (source.alpha != 0f) source.alpha = 0f
-
-        source.background = null
-
-        source.backgroundTintList = null
-
-
-
-        val iterator = qqRecreatedBottomChrome.iterator()
-
-        while (iterator.hasNext()) {
-
-            val view = iterator.next()
-
-            if (!view.isAttachedToWindow) {
-
-                iterator.remove()
-
-            } else {
-
-                view.visibility = View.INVISIBLE
-
-                view.alpha = 0f
-
-                view.background = null
-
-                view.backgroundTintList = null
-
-            }
-
-        }
-
-
-
-        val now = SystemClock.uptimeMillis()
-
-        if (!forceProbe && now - lastQqBottomChromeProbe < QQ_BOTTOM_CHROME_PROBE_INTERVAL_MS) return
-
-        lastQqBottomChromeProbe = now
-
-        val root = rootView
-
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        stack += root to 0
-
-        while (stack.isNotEmpty()) {
-
-            val (view, depth) = stack.removeLast()
-
-            if (view.javaClass.name == QQ_BOTTOM_BLUR_CLASS) {
-
-                view.visibility = View.INVISIBLE
-
-                view.alpha = 0f
-
-                view.background = null
-
-                view.backgroundTintList = null
-
-                if (view !in qqRecreatedBottomChrome) qqRecreatedBottomChrome += view
-
-            }
-
-            if (view is ViewGroup && depth < 14) {
-
-                for (index in view.childCount - 1 downTo 0) {
-
-                    stack += view.getChildAt(index) to (depth + 1)
-
-                }
-
-            }
-
-        }
-
-    }
 
 
 
@@ -11184,13 +9846,13 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
 
         val usesStaticRenderer =
 
-            (context.packageName == QQ_PACKAGE && hasQqStaticIcons()) ||
+            (false && hasQqStaticIcons()) ||
 
                 targetAdapter?.ownsNavigationDrawing == true ||
 
                 targetAdapter?.hideRedrawnNavigationSource == true ||
 
-                context.packageName == MEITUAN_TAKEOUT_PACKAGE ||
+                false ||
 
                 targetAdapter?.usesOpticalSurfacePipeline == true ||
 
@@ -11754,39 +10416,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
         appNavigationState?.resolveSelectedIndex(navigationSource, slotCount)?.let { return it }
 
-        if (context.packageName == FILE_MANAGER_PACKAGE && sliderEnabled) {
 
-            // The main tab row exposes its selection as a plain View overlay
-
-            // (the moving pill) at child index 2 — exactly the index the
-
-            // nonSelectable search slot occupies, so the generic scorer would
-
-            // skip it. Map the overlay's horizontal position to the slot.
-
-            val fmSource = navigationSource as? ViewGroup ?: return null
-
-            val indicator = (0 until fmSource.childCount).mapNotNull { fmSource.getChildAt(it) }
-
-                .firstOrNull {
-
-                    it !is ViewGroup && it !is ImageView && it.visibility == View.VISIBLE &&
-
-                        it.width > 0 && it.height > 0
-
-                } ?: return null
-
-            val indicatorLocation = IntArray(2).also(indicator::getLocationInWindow)
-
-            val hostLocation = IntArray(2).also(::getLocationInWindow)
-
-            val center = indicatorLocation[0] - hostLocation[0] + indicator.width / 2f
-
-            val index = ((center - 4f * density) / tabWidthPx()).toInt().coerceIn(0, slotCount - 1)
-
-            if (index !in nonSelectableIndices) return index
-
-        }
 
         findSlotContainer()?.let { container ->
 
@@ -12051,11 +10681,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
                 abs(indicatorPosition - dragTarget) > 0.001f
 
-            if (context.packageName != QQ_PACKAGE &&
-
-                appNavigationState?.deferThemeDetection(now) != true
-
-            ) updateDetectedContentTheme()
+            if (appNavigationState?.deferThemeDetection(now) != true) updateDetectedContentTheme()
 
             // The pre-draw listener also owns lightweight page/theme state.
             // Keep that listener alive in solid mode, but never walk the
@@ -12069,23 +10695,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
                 appNavigationState?.requestVideoBackdrop(this, currentPageAllowsNavigation())
             }
 
-            if (context.packageName == MEITUAN_TAKEOUT_PACKAGE) {
 
-                // Every Meituan Takeout tab renders through the compositor
-
-                // readback pipeline: the webview tabs (神券/活动) flicker
-
-                // under live RenderNode sampling, and the home tab's live
-
-                // scene walked all siblings and re-recorded on the UI thread
-
-                // every preDraw, which read as insufficient bar frame rate.
-
-                updateOpticalSurfaceSurfaceRenderer(true)
-
-                return@OnPreDrawListener true
-
-            }
 
             if (!compositorBlurBehind && prepareLiveBackdropScene()) return@OnPreDrawListener true
 
@@ -12497,7 +11107,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
         targetAdapter?.usesDirectOpticalBackdropMode == true || isOpticalSurfaceSelected() ||
 
-            context.packageName == MEITUAN_TAKEOUT_PACKAGE
+            false
 
 
 
@@ -12545,7 +11155,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
     private fun usesCompositorSurfaceProbe(): Boolean =
 
-        context.packageName == MEITUAN_TAKEOUT_PACKAGE ||
+        false ||
 
             targetAdapter?.usesDirectOpticalBackdropMode == true ||
 
@@ -12654,7 +11264,7 @@ internal fun isDarkGlass(): Boolean {
 
         appNavigationState?.forceDarkMode(selectedIndex)?.let { return it }
 
-        if (targetAdapter?.forceLightMode == true || context.packageName == MEITUAN_TAKEOUT_PACKAGE) return false
+        if (targetAdapter?.forceLightMode == true) return false
 
         return when (config.themeMode) {
 
@@ -12919,25 +11529,9 @@ internal fun isDarkGlass(): Boolean {
 
         // visibility never followed the host's hide animation.
 
-        if (context.packageName == MEITUAN_TAKEOUT_PACKAGE &&
 
-            selectedIndex == MEITUAN_TAKEOUT_PROFILE_INDEX
 
-        ) {
 
-            ensureMsgScrollStopHideListener()
-
-            return !msgScrolledToStop
-
-        }
-
-        if (context.packageName == MEITUAN_TAKEOUT_PACKAGE && msgScrolledToStop) {
-
-            msgScrolledToStop = false
-
-            removeCallbacks(msgScrollHideRunnable)
-
-        }
 
         // Flash Sale follows the same low-overhead contract as Weibo Message:
 
@@ -12953,7 +11547,7 @@ internal fun isDarkGlass(): Boolean {
 
         }
 
-        if (context.packageName != QQ_PACKAGE && targetAdapter?.hasTransientPageVisibility != true) return true
+        if (targetAdapter?.hasTransientPageVisibility != true) return true
 
         val now = SystemClock.uptimeMillis()
 
@@ -12963,13 +11557,7 @@ internal fun isDarkGlass(): Boolean {
 
         val activity = context.findActivity()
 
-        pageAllowsNavigation = when (context.packageName) {
-
-            QQ_PACKAGE -> !containsActiveQqChatFragment(activity) && !hasQqForegroundPageLayer(activity)
-
-            else -> appNavigationState?.transientPageAllowsNavigation(activity) ?: true
-
-        }
+        pageAllowsNavigation = appNavigationState?.transientPageAllowsNavigation(activity) ?: true
 
         return pageAllowsNavigation
 
@@ -13004,7 +11592,7 @@ internal fun isDarkGlass(): Boolean {
             val isMessageTab = (targetAdapter?.scrollStopHideTab(selectedIndex) == true) ||
                 (appNavigationState?.pageRequiresScrollStopHide(selectedIndex) == true) ||
 
-                (context.packageName == MEITUAN_TAKEOUT_PACKAGE &&
+                (false &&
 
                     (selectedIndex == MEITUAN_TAKEOUT_ORDER_INDEX || selectedIndex == MEITUAN_TAKEOUT_PROFILE_INDEX))
 
@@ -13022,9 +11610,6 @@ internal fun isDarkGlass(): Boolean {
 
                     if (targetAdapter?.scrollStopHideTab(selectedIndex) == true)
                         targetAdapter?.scrollStopHideDelayMs(selectedIndex) ?: 1_000L
-                    else if (context.packageName == MEITUAN_TAKEOUT_PACKAGE && selectedIndex == MEITUAN_TAKEOUT_ORDER_INDEX) 800L
-
-                    else if (context.packageName == MEITUAN_TAKEOUT_PACKAGE && selectedIndex == MEITUAN_TAKEOUT_PROFILE_INDEX) 1500L
 
                     else 1000L)
 
@@ -13356,7 +11941,6 @@ internal fun isDarkGlass(): Boolean {
 
         const val PAGE_VISIBILITY_INTERVAL_MS = 16L
 
-        const val QQ_PACKAGE = "com.tencent.mobileqq"
 
         const val QQ_BOTTOM_BLUR_CLASS = "com.tencent.qui.quiblurview.QQBlurViewWrapper"
 
@@ -13377,31 +11961,20 @@ internal fun isDarkGlass(): Boolean {
         // while the drawer is open to avoid overlap.
 
 
-        const val MI_THEME_PACKAGE = "com.miui.themestore"
-
-        const val MI_THEME_PROXY_PACKAGE = "com.android.thememanager"
 
 
-        const val FILE_MANAGER_PACKAGE = "com.android.fileexplorer"
+
 
         const val FILE_MANAGER_ACTION_BAR_ID = "split_action_bar"
 
         const val FILE_MANAGER_BOTTOM_NAV_ID = "bottom_navigation_container"
 
-        const val MODULE_PACKAGE = "io.github.offlineglass"
-
-        const val MEITUAN_TAKEOUT_PACKAGE = "com.sankuai.meituan.takeoutnew"
+        const val MODULE_PACKAGE = io.github.offlineglass.config.ConfigContract.MODULE_PACKAGE
 
 
-        const val MI_MESSAGES_PACKAGE = "com.android.mms"
 
-        val SCENE_VISIBILITY_ANIMATION_PACKAGES = setOf(
 
-            QQ_PACKAGE,
 
-            MI_MESSAGES_PACKAGE,
-
-        )
 
         const val OPTICAL_BAR_VISIBILITY_DURATION_MS = 300L
 
@@ -13445,7 +12018,7 @@ internal fun isDarkGlass(): Boolean {
 
 
 
-    
+
 
 
         const val QQ_TARGET_ICON_DP = 28f

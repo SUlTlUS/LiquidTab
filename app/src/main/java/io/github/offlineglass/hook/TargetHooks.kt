@@ -58,9 +58,6 @@ object TargetHooks {
         }
     }
 
-    private fun signalsFor(key: String): List<Signal> = if (key == "qq") listOf(
-            Signal("com.tencent.mobileqq.activity.home.MainFragment", listOf("onViewCreated", "onTabChanged", "b9", "onResume")),
-            Signal("com.tencent.mobileqq.activity.SplashActivity", listOf("openMainFragment", "updateMain", "onWindowFocusChanged")),
-        ) else TargetHookSignalsRegistry.forKey(key)
+    private fun signalsFor(key: String): List<Signal> = TargetHookSignalsRegistry.forKey(key)
 
 }

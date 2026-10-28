@@ -1,5 +1,12 @@
 # Third-party and supplied visual assets
 
+`melox-tabbar/` is copied from the local liquidglass_sketch extraction of
+lladlam/MeloX-Android commit 723aa764462386440b76aed5df362dadf63a096f.
+Its GPL-3.0 and Apache-2.0 license texts are preserved in that module and its
+packaged META-INF resources. Original fonts and brand artwork retain their
+respective rights holders' terms; the upstream repository license does not
+independently establish redistribution permission for third-party fonts.
+
 Some application-specific navigation icons under
 `app/src/main/assets/mi_market_icons/`, `app/src/main/assets/tiktok/`, and
 `app/src/main/assets/weibo/` were prepared from the corresponding applications'

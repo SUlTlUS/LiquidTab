@@ -3,7 +3,6 @@ package io.github.offlineglass.hook
 import android.app.Activity
 import android.app.Application
 import android.content.Context
-import android.view.ViewGroup
 import android.view.MotionEvent
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
@@ -47,10 +46,6 @@ class HookEntry : IXposedHookLoadPackage {
         lpparam: XC_LoadPackage.LoadPackageParam,
         spec: io.github.offlineglass.targets.TargetSpec,
     ) {
-        if (spec.key == SYSTEM_PICKER_KEY) {
-            installSystemPickerHooks(lpparam, spec)
-            return
-        }
         runCatching {
             val adapter = TargetAdapterRegistry.forSpec(spec)
             TargetHooks.install(lpparam, spec)
@@ -126,42 +121,4 @@ class HookEntry : IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Lightweight handling for the system "open with / share" chooser card.
-     * This spec carries no liquid-bar adapter; it only re-seats the card's
-     * bottom gesture bar (undoing any immersive/climbing effect) so the white
-     * scrive sits flush against the screen. The module switch toggles whether
-     * this process is hooked at all, so flipping it is enough to enable or
-     * disable the behaviour during development.
-     */
-    private fun installSystemPickerHooks(
-        lpparam: XC_LoadPackage.LoadPackageParam,
-        spec: io.github.offlineglass.targets.TargetSpec,
-    ) {
-        XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                val activity = param.thisObject as? Activity ?: return
-                if (spec.covers(activity.packageName)) {
-                    AppMasterSwitchReceiver.ensureRegistered(activity, spec.packageName)
-                    GlassInstaller.applySystemPickerBottomBar(activity)
-                }
-            }
-        })
-        XposedBridge.log("[OfflineGlass] loaded ${spec.packageName} (system picker lightweight)")
-    }
-
-    private fun findViewByClass(root: android.view.View, className: String): android.view.View? {
-        if (root.javaClass.simpleName == className) return root
-        if (root is ViewGroup) {
-            for (i in 0 until root.childCount) {
-                val found = findViewByClass(root.getChildAt(i), className)
-                if (found != null) return found
-            }
-        }
-        return null
-    }
-
-    private companion object {
-        const val SYSTEM_PICKER_KEY = "system_picker"
-    }
 }

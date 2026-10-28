@@ -1,0 +1,72 @@
+[
+  {
+    "path": "io/github/offlineglass/hook/GlassHostLayout.kt",
+    "historical": false,
+    "sha256": "e29669083637ff69af9307fbcade6189754f9d270c1c9b0c4c87c1e4132f084f"
+  },
+  {
+    "path": "io/github/offlineglass/hook/NavigationFinder.kt",
+    "historical": false,
+    "sha256": "82f2aac1e1bf6851c082b19bc8af0b3e02d8143f00b30f2622089668198c3cfc"
+  },
+  {
+    "path": "io/github/offlineglass/hook/adapters/OpticalSurfaceRenderQueue.kt",
+    "historical": false,
+    "sha256": "9f1335d6380911bf3876090d9edab8114ffb1d655368fd868933f35689baa3ec"
+  },
+  {
+    "path": "io/github/offlineglass/config/GlassConfig.kt",
+    "historical": false,
+    "sha256": "f55f218d561bdd293cdcc485eb90516d023824df746cee3243138cc0891d999f"
+  },
+  {
+    "path": "io/github/offlineglass/config/ConfigContract.kt",
+    "historical": false,
+    "sha256": "7a91cf54b3c4ab90cedcd5008c40d8cbed76d7cb37382684bed9ca18c39622d0"
+  },
+  {
+    "path": "io/github/offlineglass/targets/AppCatalog.kt",
+    "historical": false,
+    "sha256": "a977a5a03958b12a8ea698dffeea4e21c957b031be89534ca0e21d4875888a94"
+  },
+  {
+    "path": "io/github/offlineglass/rendering/NativeBackdropBlur.kt",
+    "historical": false,
+    "sha256": "c3586f3cfc85b7de8eb999266e765c0a660df6f027bf411234f954c1b2343db0"
+  },
+  {
+    "path": "io/github/offlineglass/hook/adapters/TargetAdapter.kt",
+    "historical": false,
+    "sha256": "b585bebc32a6e73e1d7c830dba4c6896bd36e7526bb228022ec399e2f81d243a"
+  },
+  {
+    "path": "io/github/offlineglass/hook/adapters/cainiao/CainiaoAdapter.kt",
+    "historical": true,
+    "sha256": "3e7ad463f229ecadf260371db9ece0a2031d9db4a2e596e2472227a351e89022"
+  },
+  {
+    "path": "io/github/offlineglass/hook/adapters/cainiao/CainiaoArtworkCapture.kt",
+    "historical": true,
+    "sha256": "79537d14fd7a77bfc53ab0a4dd26fadfa86d065ce91fb473e24390f6b6eef404"
+  },
+  {
+    "path": "io/github/offlineglass/hook/adapters/cainiao/CainiaoFrameCopyScheduler.kt",
+    "historical": true,
+    "sha256": "b1862be8f338e222a1723f3ef08c7abad1c00f67cd6d0131b4dc69c2d4098693"
+  },
+  {
+    "path": "io/github/offlineglass/hook/adapters/cainiao/CainiaoNavigationState.kt",
+    "historical": true,
+    "sha256": "53e97f851fc6313f302a9883a6a22123e1c0bbdb21b47534d6ddb72c17b1079a"
+  },
+  {
+    "path": "io/github/offlineglass/hook/adapters/cainiao/TargetSpec.kt",
+    "historical": true,
+    "sha256": "2d8983ef86c0865f3d004dadacf28ab5f40ff68459d38c3ea05d01fc023011dc"
+  },
+  {
+    "path": "io/github/offlineglass/hook/GlassInstaller.kt",
+    "historical": false,
+    "sha256": "510bee17a6fc6cadf3a59a21eaa0e7005c82b3bc23b2ea933b48f217a58a2b8e"
+  }
+]
