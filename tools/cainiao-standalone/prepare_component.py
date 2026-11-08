@@ -6,7 +6,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "tools/cainiao-standalone/component/src/main/java"
-BASE = ROOT / "app/src/main/java"
+BASE = ROOT / "common/src/main/java"
 records = []
 
 def emit(path, text):

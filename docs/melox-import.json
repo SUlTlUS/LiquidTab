@@ -11,14 +11,20 @@
     {
       "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/MeloXBottomChrome.kt",
       "baselineSha256": "a83bfdd7c4f1c609e608d457e0175c3348957bb67d5cb8fdd12d9d0add0a3a69",
-      "mergedSha256": "de9f849803154f8485c7ef82b85b494aaf6532051c90115fd2da8b54b61d9bf4",
-      "reason": "2.1.51: optional native search visibility; reclaim expanded navigation and compact mini-player width when hidden; default layout unchanged."
+      "mergedSha256": "36e88682bf81cce4d90188908f66b455d4408a4707763892fbbf38131d7b77c8",
+      "reason": "2.1.51: optional native search visibility; reclaim expanded navigation and compact mini-player width when hidden; default layout unchanged. 2.1.106: optional action reveal/hide transition synchronizes alpha, scale, offset and navigation width; retain exiting action until completion and disable hidden touch; existing callers opt out by default. 2026-10-30: accept adapter/native accent colors and optional labels/inset ownership for the shared default MeloX host; all adapters retain native navigation actions. 2026-10-30: preserve native navigation order by default; accept full native tab content and clipped panel decorations for Bilibili skins, and return the liquid indicator to the current page after inline action gestures."
     },
     {
       "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/MeloXTabBar.kt",
       "baselineSha256": "085a8fbe71b3c69afb4c8af6b27a319a3505850c077549622ee70a0fafd38293",
-      "mergedSha256": "7c7e12cfb1531803c8f04bca966bc8c6311ddea78d023a9834fd8b94c6aa2a3d",
-      "reason": "2.1.51: pass optional showSearch parameter through public tabbar/scaffold; defaults true for existing callers."
+      "mergedSha256": "3d5541ee174202263ffa54808daed53e3dbd776b4fbe059c390393dbddaff5f0",
+      "reason": "2.1.51: pass optional showSearch parameter through public tabbar/scaffold; defaults true for existing callers. 2.1.106: expose optional animateSearchVisibility in tabbar/scaffold, default false to preserve existing integrations. 2026-10-30: accept host-provided shared gyroscope bloom highlights for the panel and selection, including frosted mode; sensor ownership remains in common MeloX integration. 2026-10-30: resolve the original font through a getter so system-font integrations do not root the bundled font in the file initializer. 2026-10-30: accept adapter/native accent colors and optional labels/inset ownership for the shared default MeloX host; all adapters retain native navigation actions. 2026-10-30: preserve native navigation order by default; accept full native tab content and clipped panel decorations for Bilibili skins, and return the liquid indicator to the current page after inline action gestures."
+    },
+    {
+      "path": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXBackdropComponents.kt",
+      "baselineSha256": "cd3b483ac01d213e2edde04b66371222f176e9e9e26e891885691e09b8f493b7",
+      "mergedSha256": "c8acf09f27e92733d1383a024cbf2103aa91b9607edebc6d3ea61c453a1f3de1",
+      "reason": "2026-10-30: accept host-provided shared gyroscope bloom highlights for the panel and selection, including frosted mode; sensor ownership remains in common MeloX integration. 2026-10-30: use LiquidGlassSketch outer-track Shadow.Default (24dp radius, 4dp Y offset, Black 0.1, layer alpha 1) without press scaling."
     }
   ],
   "files": [

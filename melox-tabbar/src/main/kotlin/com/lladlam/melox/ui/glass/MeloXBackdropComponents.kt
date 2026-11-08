@@ -50,6 +50,14 @@ import kotlin.math.tanh
 /** The screen backdrop sampled by all MeloX liquid controls. */
 val LocalMeloXBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
+/** Host-supplied lighting keeps sensor ownership outside the reusable controls. */
+class MeloXHighlights(
+    val panel: () -> Highlight,
+    val selection: () -> Highlight,
+)
+
+internal val LocalMeloXHighlights = staticCompositionLocalOf<MeloXHighlights?> { null }
+
 /**
  * 底部 chrome（底栏 / 播放栏 / 搜索键）共用的**暗度标量 d**：0 = 亮式，1 = 暗式。
  *
@@ -134,7 +142,7 @@ internal const val MeloXDropletLensScale = 49f / 56f
 /**
  * 水珠**静息态**的外投影下限（官方 `LiquidBottomTabs` 写死 `Shadow(alpha = p)` ⇒ 静息为 0）。
  *
- * 胶囊 L1 面板的静息外投影是**恒定**的 `Shadow(24dp, Black 0.12, alpha = 0.08)`；
+ * 胶囊 L1 面板的外投影使用 sketch 的 `Shadow.Default`（24dp、Black 0.10、alpha = 1）；
  * 水珠若在静息时投影为 0，边界就只剩「取样图与胶囊的明暗差」，没有任何「被抬起」的提示
  * ⇒ 真机读成「在胶囊上挖了个洞」，而不是「胶囊里浮着一颗玻璃珠」。
  *
@@ -208,6 +216,7 @@ fun Modifier.meloXLiquidBottomBar(
     exportedBackdrop: LayerBackdrop? = null,
 ): Modifier {
     val backdrop = meloXGlassBackdrop()
+    val motionHighlight = LocalMeloXHighlights.current?.panel
     if (backdrop == null) {
         // Flatten the requested translucent material over the current page
         // color. Raising a dark tint to a fixed 48% made light segmented
@@ -220,7 +229,7 @@ fun Modifier.meloXLiquidBottomBar(
             backdrop = backdrop,
             shape = { shape },
             effects = { blur(8.dp.toPx()) },
-            highlight = null,
+            highlight = motionHighlight,
             shadow = null,
             innerShadow = null,
             exportedBackdrop = exportedBackdrop,
@@ -251,17 +260,12 @@ fun Modifier.meloXLiquidBottomBar(
             lens(24.dp.toPx(), 24.dp.toPx())
         },
         highlight = {
-            Highlight.Default.copy(
+            (motionHighlight?.invoke() ?: Highlight.Default).copy(
                 alpha = (lerp(0.48f, 0.32f, tone) + 0.30f * p).coerceAtMost(1f)
             )
         },
-        shadow = {
-            Shadow(
-                radius = 24.dp,
-                color = Color.Black.copy(alpha = 0.12f),
-                alpha = 0.08f + 0.22f * p,
-            )
-        },
+        // Sketch's outer track uses the default 24dp / (0, 4dp) / Black 0.1 shadow.
+        shadow = { Shadow.Default },
         innerShadow = {
             InnerShadow(
                 radius = 4.dp + 8.dp * p,
@@ -382,6 +386,7 @@ fun Modifier.meloXLiquidTabSelection(
 ): Modifier {
     if (!selected) return this
     val backdrop = meloXGlassBackdrop()
+    val motionHighlight = LocalMeloXHighlights.current?.selection
     if (backdrop == null) {
         return background(tint.copy(alpha = maxOf(tint.alpha, 0.36f)), shape)
     }
@@ -390,7 +395,7 @@ fun Modifier.meloXLiquidTabSelection(
             backdrop = backdrop,
             shape = { shape },
             effects = { blur(8.dp.toPx()) },
-            highlight = null,
+            highlight = motionHighlight,
             shadow = null,
             innerShadow = null,
             onDrawSurface = { drawRect(tint) },
@@ -464,7 +469,7 @@ fun Modifier.meloXLiquidTabSelection(
         //
         //   三项各给一个静息下限，再按 p 插回官方值 —— **p=1 时与官方逐字一致**，
         //   按压态的折射 / 缩放 / 折痕全部不变（不破坏下面「缩放不溢出折射带」那条约束）。
-        highlight = { Highlight.Default.copy(alpha = lerp(restRim, 1f, p)) },
+        highlight = { (motionHighlight?.invoke() ?: Highlight.Default).copy(alpha = lerp(restRim, 1f, p)) },
         // 保留库默认 offset / radius / color（见上方教训），只加静息下限。
         shadow = { Shadow(alpha = lerp(MeloXDropletRestShadow, 1f, p)) },
         innerShadow = {

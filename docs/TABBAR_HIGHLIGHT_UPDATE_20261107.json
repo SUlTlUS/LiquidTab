@@ -1,0 +1,80 @@
+{
+  "date": "2026-11-07",
+  "source": {
+    "sourceThread": "01a1af03-88d1-7963-b963-8a304caba06c",
+    "finalReview": "C:\\IDE\\Android\\liquidglass_sketch\\docs\\tabbar-highlight-restore-range-changes.json",
+    "files": [
+      {
+        "source": "liquidglass/src/main/java/dev/liquidglass/rendering/GyroscopeHighlight.kt",
+        "sha256": "6d04b0060df99957d6a4a8af8b3940c62b52bffde915d4d25b7ba5f913beea85",
+        "archive": "C:\\IDE\\Android\\liquidglass_sketch\\dist\\maven\\dev\\liquidglass\\liquidglass-core\\2.0.1\\liquidglass-core-2.0.1-sources.jar",
+        "entry": "dev/liquidglass/rendering/GyroscopeHighlight.kt",
+        "publishedSourceMatches": true
+      },
+      {
+        "source": "liquidglass/src/main/java/com/zeaze/tianyinwallpaper/backdrop/highlight/HighlightStyle.kt",
+        "sha256": "dc469338693bbb2bda20cb7b35acdc4ec8525579aaf54df783a7e7caa15bd1a9",
+        "archive": "C:\\IDE\\Android\\liquidglass_sketch\\dist\\maven\\dev\\liquidglass\\liquidglass-core\\2.0.1\\liquidglass-core-2.0.1-sources.jar",
+        "entry": "com/zeaze/tianyinwallpaper/backdrop/highlight/HighlightStyle.kt",
+        "publishedSourceMatches": true
+      },
+      {
+        "source": "liquidglass/src/main/java/com/zeaze/tianyinwallpaper/backdrop/highlight/HighlightModifier.kt",
+        "sha256": "a77ceab1696b3f5b5b642537b735b3452bbc1b0a9853a43ef1306d7384e45137",
+        "archive": "C:\\IDE\\Android\\liquidglass_sketch\\dist\\maven\\dev\\liquidglass\\liquidglass-core\\2.0.1\\liquidglass-core-2.0.1-sources.jar",
+        "entry": "com/zeaze/tianyinwallpaper/backdrop/highlight/HighlightModifier.kt",
+        "publishedSourceMatches": true
+      },
+      {
+        "source": "melox-tabbar/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXBackdropComponents.kt",
+        "sha256": "6810715d8ee721ba2987bc71eca6eede5cbd5fd93b769cd36087d4d9885db5d7",
+        "archive": "C:\\IDE\\Android\\liquidglass_sketch\\dist\\maven\\dev\\liquidglass\\liquidglass-navigation\\2.0.1\\liquidglass-navigation-2.0.1-sources.jar",
+        "entry": "com/lladlam/melox/ui/glass/MeloXBackdropComponents.kt",
+        "publishedSourceMatches": true
+      },
+      {
+        "source": "liquidglass-ios27/src/test/java/dev/liquidglass/Ios27DockBodyTest.kt",
+        "sha256": "67a9bb8ea765185e0bcf42340278284c691cca2b01832de6c2618e1f1dac3bf5"
+      }
+    ],
+    "scope": "27 interaction-gated Track capture; 26 capsule normals, squared response and no fixed lighting",
+    "deviceValidation": "Not performed"
+  },
+  "dependencies": [
+    {
+      "module": "dev.liquidglass:liquidglass-core:2.0.1",
+      "file": "C:\\IDE\\Android\\liquidglass_sketch\\dist\\maven\\dev\\liquidglass\\liquidglass-core\\2.0.1\\liquidglass-core-2.0.1.aar",
+      "sha256": "eede9348dc3e6511ee2678eca9d63dfc33ab6851c83b7c54cce0cd0c5cbb03db",
+      "bytes": 718128
+    },
+    {
+      "module": "dev.liquidglass:liquidglass-navigation:2.0.1",
+      "file": "C:\\IDE\\Android\\liquidglass_sketch\\dist\\maven\\dev\\liquidglass\\liquidglass-navigation\\2.0.1\\liquidglass-navigation-2.0.1.aar",
+      "sha256": "ec4fb39924c401d0fd6fe7b69daeada09c35a504c4a1e54a6cd290ce27dea04d",
+      "bytes": 14901162
+    },
+    {
+      "module": "dev.liquidglass:liquidglass-ui:2.0.1",
+      "file": "C:\\IDE\\Android\\liquidglass_sketch\\dist\\maven\\dev\\liquidglass\\liquidglass-ui\\2.0.1\\liquidglass-ui-2.0.1.aar",
+      "sha256": "0ec1523c885a3f33b78b5bdb99ac627114ca70da6db7c4728133447947b5d1d1",
+      "bytes": 1323309
+    }
+  ],
+  "tests": {
+    "tests": 153,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "suites": 42
+  },
+  "release": {
+    "apk": "dist/signed-release-20261107-000345-058/LiquidTab-1.0.0-all-release.apk",
+    "sha256": "07c3bd29c73cda02b56ef9723bda113765746606a55194d11d22e5fa73ec4cd4",
+    "rebuilt": true,
+    "r8": true,
+    "resourceShrinking": true,
+    "signatureCertificateAlignmentIsolationChecks": "Passed",
+    "installed": false,
+    "deviceAcceptance": "Pending"
+  }
+}

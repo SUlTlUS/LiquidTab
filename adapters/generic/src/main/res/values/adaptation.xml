@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidTab · Generic</string>
+    <string name="xposed_description">LiquidTab generic adaptation template.</string>
+    <array name="xposedscope">
+        <item>com.example.target</item>
+    </array>
+</resources>

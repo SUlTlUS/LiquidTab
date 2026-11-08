@@ -1,6 +1,32 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Each adapter owns its identity, version, sources and optional dependencies.
+// Split flavors compile common + one adapter; all uses a generated union without cross-adapter imports.
+val adapters = rootProject.file("adapters").listFiles().orEmpty()
+    .filter { it.isDirectory && it.resolve("adapter.properties").isFile }
+    .sortedBy { it.name }
+    .associate { directory ->
+        directory.name to Properties().apply {
+            directory.resolve("adapter.properties").reader(Charsets.UTF_8).use { load(it) }
+        }
+    }
+
+val combinedAdapters = adapters.filterValues { it.getProperty("template") != "true" }
+val combinedMetadata = Properties().apply {
+    rootProject.file("bundles/all/build.properties").reader(Charsets.UTF_8).use { load(it) }
+}
+val combinedSources = layout.buildDirectory.dir("generated/all/main")
+val generateCombinedSources = tasks.register<Exec>("generateCombinedSources") {
+    inputs.dir(rootProject.file("adapters"))
+    inputs.files(rootProject.file("tools/generate-combined-build.py"), rootProject.file("tools/adapter_metadata.py"))
+    outputs.dir(combinedSources)
+    workingDir(rootProject.projectDir)
+    commandLine("python", "tools/generate-combined-build.py", "--output", combinedSources.get().asFile.path)
 }
 
 android {
@@ -8,26 +34,61 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "io.github.liquidtab.bilibili"
         minSdk = 35
         targetSdk = 37
-        versionCode = 310
-        versionName = "2.1.92"
 
         vectorDrawables.useSupportLibrary = true
     }
 
     flavorDimensions += "targetApp"
     productFlavors {
-        create("bilibili") {
+        create("all") {
             dimension = "targetApp"
-            applicationId = "io.github.liquidtab.bilibili"
-            versionNameSuffix = "-bilibili"
+            applicationId = combinedMetadata.getProperty("applicationId")
+            versionCode = combinedMetadata.getProperty("versionCode").toInt()
+            versionName = combinedMetadata.getProperty("versionName")
+            versionNameSuffix = "-all"
+            combinedAdapters.keys.forEach { key ->
+                val rules = rootProject.file("adapters/$key/proguard-rules.pro")
+                if (rules.isFile) proguardFiles(rules)
+            }
         }
-        create("netease") {
-            dimension = "targetApp"
-            applicationId = "io.github.liquidtab.netease"
-            versionNameSuffix = "-netease"
+        adapters.forEach { (key, metadata) ->
+            create(key) {
+                dimension = "targetApp"
+                applicationId = metadata.getProperty("applicationId")
+                versionCode = metadata.getProperty("versionCode").toInt()
+                versionName = metadata.getProperty("versionName")
+                versionNameSuffix = "-$key"
+                val rules = rootProject.file("adapters/$key/proguard-rules.pro")
+                if (rules.isFile) proguardFiles(rules)
+            }
+        }
+    }
+
+    sourceSets {
+        fun com.android.build.api.dsl.AndroidSourceSet.useSources(path: String) {
+            val directory = rootProject.file(path)
+            setRoot(directory.path)
+        }
+        getByName("main").useSources("common/src/main")
+        getByName("main").kotlin.srcDir(rootProject.file("common/src/melox/java"))
+        getByName("release").res.srcDir(rootProject.file("common/src/meloxRelease/res"))
+        getByName("debug").useSources("common/src/debug")
+        getByName("test").useSources("common/src/test")
+        getByName("all").setRoot(combinedSources.get().asFile.path)
+        maybeCreate("testAll").apply {
+            java.srcDir(rootProject.file("bundles/all/src/test/java"))
+            kotlin.srcDir(rootProject.file("bundles/all/src/test/java"))
+            combinedAdapters.keys.forEach { key ->
+                java.srcDir(rootProject.file("adapters/$key/src/test/java"))
+                kotlin.srcDir(rootProject.file("adapters/$key/src/test/java"))
+            }
+        }
+        adapters.keys.forEach { key ->
+            getByName(key).useSources("adapters/$key/src/main")
+            maybeCreate("test${key.replaceFirstChar { it.uppercaseChar() }}")
+                .useSources("adapters/$key/src/test")
         }
     }
 
@@ -73,9 +134,30 @@ android {
     }
 }
 
+tasks.register("testAdaptersDebug") {
+    group = "verification"
+    description = "Run common and adapter unit tests for every discovered debug flavor."
+    dependsOn(adapters.keys.map { "test${it.replaceFirstChar(Char::uppercaseChar)}DebugUnitTest" })
+    dependsOn("testAllDebugUnitTest")
+}
+
+tasks.configureEach {
+    if (name == "preAllDebugBuild" || name == "preAllReleaseBuild") dependsOn(generateCombinedSources)
+}
+
 dependencies {
+    implementation("dev.liquidglass:liquidglass-ui:2.0.1")
     testImplementation("junit:junit:4.13.2")
-    "neteaseImplementation"(project(":melox-tabbar"))
+    adapters.forEach { (key, metadata) ->
+        metadata.getProperty("dependencies", "").split(',')
+            .map(String::trim).filter(String::isNotEmpty).forEach {
+                add("${key}Implementation", it)
+            }
+    }
+    combinedAdapters.values.flatMap { it.getProperty("dependencies", "").split(',') }
+        .map(String::trim).filter(String::isNotEmpty).distinct().forEach {
+            add("allImplementation", it)
+        }
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.animation:animation")

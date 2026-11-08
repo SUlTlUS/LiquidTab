@@ -1,0 +1,464 @@
+package io.github.offlineglass.hook.adapters.bilibili
+
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Matrix
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.RenderNode
+import android.graphics.drawable.Drawable
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.TextView
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import io.github.offlineglass.config.GlassConfig
+import io.github.offlineglass.rendering.NativeGlassFusion
+import java.lang.reflect.Field
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Paint the native controls in place. Their layout, semantics and touch routing stay in the host. */
+internal class BilibiliSegmentedTopBar(private val row: View, private val categories: Boolean) :
+    Drawable(), Drawable.Callback {
+    private data class Control(
+        val id: Int, val bounds: Rect, val search: Boolean, val native: View? = null,
+        val label: Boolean = false, val selected: Boolean = false,
+        val actionable: Boolean = true, val ink: Rect = bounds, val anchor: Rect = bounds,
+        val avatar: Rect? = null, val foregroundDx: Int = 0,
+    )
+    private data class Part(val control: Control, val surface: BilibiliTopBarGlass)
+    private data class SemanticsResult(val action: Boolean, val search: Boolean, val avatar: Rect? = null)
+    private val parts = mutableListOf<Part>()
+    private val origin = IntArray(2)
+    private val position = IntArray(2)
+    private val matrix = Matrix()
+    private val backgroundOrigin = FloatArray(2)
+    private val fields = mutableMapOf<Pair<Class<*>, String>, Field>()
+    private val fusion = NativeGlassFusion(row, allowColorBackdrop = true) {
+        parts.mapNotNull { it.surface.fusionBody() }
+    }
+    private var foreground: RenderNode? = null
+    private var recordingForeground = false
+    private var searchBackground: Pair<View, Drawable>? = null
+    private var lastScan = -250L
+    private var nativeCategorySearch: View? = null
+    private val nativeSearchIds by lazy {
+        categorySearchIds.map { row.resources.getIdentifier(it, "id", row.context.packageName) }.filter { it != 0 }
+    }
+    private var measuredWidth = 0
+    private var measuredHeight = 0
+    private var lastLeadingWindowX: Int? = null
+    private var loggedContractFailure = false
+    private var loggedControls = false
+
+    fun update(
+        config: GlassConfig, dark: Boolean, backdrop: View?, trackCategoryMotion: Boolean,
+        recording: RenderNode?, leadingWindowX: Int?,
+    ): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val nativeCategory = if (categories) {
+            (nativeCategorySearch?.takeIf { it.isAttachedToWindow }
+                ?: nativeSearchIds.firstNotNullOfOrNull { row.findViewById<View>(it) })
+                .also { nativeCategorySearch = it }
+        } else null
+        val scanInterval = if (categories && trackCategoryMotion) 0L else 250L
+        if (nativeCategory != null || now - lastScan >= scanInterval ||
+            measuredWidth != row.width || measuredHeight != row.height || lastLeadingWindowX != leadingWindowX) {
+            measuredWidth = row.width
+            measuredHeight = row.height
+            lastLeadingWindowX = leadingWindowX
+            lastScan = now
+            val controls = runCatching { discover(nativeCategory) }.getOrElse {
+                if (!loggedContractFailure) {
+                    loggedContractFailure = true
+                    XposedBridge.log("[LiquidTab][TopBar] Split row contract unavailable: ${it.javaClass.simpleName}")
+                }
+                emptyList()
+            }
+            if (controls.isNotEmpty() && !loggedControls) {
+                loggedControls = true
+                XposedBridge.log("[LiquidTab][TopBar] Split row categories=$categories surfaces=${controls.size}")
+            }
+            if (parts.map { it.control } != controls) {
+                val previous = parts.associateBy { it.control.id }
+                parts.clear()
+                controls.forEach { control ->
+                    val surface = previous[control.id]?.surface ?: BilibiliTopBarGlass(row).apply {
+                        callback = this@BilibiliSegmentedTopBar
+                        canvasContentMotion = true
+                        useOriginalSketchMotion = true
+                        fusionCapsule = true
+                    }
+                    surface.bounds = control.bounds
+                    parts += Part(control, surface)
+                }
+                val live = parts.mapTo(HashSet()) { it.control.id }
+                previous.filterKeys { it !in live }.values.forEach { release(it.surface) }
+                invalidateSelf()
+            }
+        }
+        val nativeSearch = parts.firstOrNull { it.control.search && it.control.actionable }?.control?.native
+        searchBackground?.takeIf { it.first !== nativeSearch }?.let { restoreSearchBackground() }
+        nativeSearch?.background?.let {
+            searchBackground = nativeSearch to it
+            nativeSearch.background = null
+        }
+        val base = if (dark) 0xff17181a.toInt() else Color.WHITE
+        for ((_, surface) in parts) {
+            surface.backdropBaseColor = base
+            surface.update(config, dark, backdrop, recording)
+        }
+        fusion.update(config, dark, backdrop, base, recording)
+        if (backdrop?.isDirty == true && parts.isNotEmpty()) invalidateSelf()
+        return parts.isNotEmpty()
+    }
+
+    fun suppressSearchBackground(scope: Any, width: Float, height: Float): Boolean {
+        val search = parts.firstOrNull { it.control.search && it.control.native == null }?.control ?: return false
+        val density = row.resources.displayMetrics.density
+        // Compare with the native slot, which can be shorter than our glass.
+        val slot = search.anchor
+        if (width < slot.width() - 16f * density || width > slot.width() + 8f * density ||
+            height < 16f * density || height > slot.height() + 8f * density) return false
+        if (!categories) return true
+        // Compact category pills can share the search button's size.
+        return runCatching {
+            val (owner, field) = BilibiliCanvasAccess.resolve(scope)
+            val canvas = field.get(owner) as Canvas
+            @Suppress("DEPRECATION")
+            canvas.getMatrix(matrix)
+            backgroundOrigin.fill(0f)
+            matrix.mapPoints(backgroundOrigin)
+            abs(backgroundOrigin[0] + width / 2f - slot.exactCenterX()) <= 6f * density &&
+                abs(backgroundOrigin[1] + height / 2f - slot.exactCenterY()) <= 6f * density
+        }.getOrDefault(false)
+    }
+
+    fun refreshBackdrop() = invalidateSelf()
+    fun refreshGeometry() { lastScan = -250L }
+
+    fun beginForeground(canvas: Canvas): Canvas? {
+        if (recordingForeground || !canvas.isHardwareAccelerated ||
+            parts.none { it.surface.motionActive || it.control.foregroundDx != 0 } ||
+            row.width <= 0 || row.height <= 0) return null
+        val node = foreground ?: RenderNode("LiquidTabBilibiliTopBarInk").also { foreground = it }
+        node.setPosition(0, 0, row.width, row.height)
+        return node.beginRecording(row.width, row.height).also {
+            recordingForeground = true
+            it.translate(-row.scrollX.toFloat(), -row.scrollY.toFloat())
+        }
+    }
+
+    fun finishForeground(canvas: Canvas, draw: Boolean) {
+        val node = requireNotNull(foreground)
+        recordingForeground = false
+        node.endRecording()
+        if (!draw) return
+        val save = canvas.save()
+        try {
+            canvas.translate(row.scrollX.toFloat(), row.scrollY.toFloat())
+            val stationary = canvas.save()
+            for ((control, surface) in parts) {
+                if (surface.motionActive || control.foregroundDx != 0) canvas.clipOutRect(control.ink)
+            }
+            canvas.drawRenderNode(node)
+            canvas.restoreToCount(stationary)
+            for ((control, surface) in parts) {
+                if (surface.motionActive || control.foregroundDx != 0) surface.drawContent(canvas) {
+                    canvas.translate(control.foregroundDx.toFloat(), 0f)
+                    canvas.clipRect(control.ink)
+                    canvas.drawRenderNode(node)
+                }
+            }
+        } finally {
+            canvas.restoreToCount(save)
+        }
+    }
+
+    private fun discover(nativeCategory: View?): List<Control> {
+        if (row.width <= 0 || row.height <= 0 || !row.isShown) return emptyList()
+        row.getLocationInWindow(origin)
+        val density = row.resources.displayMetrics.density
+        if (nativeCategory != null) {
+            val search = nativeCategory.takeIf { it.isShown && it.width > 0 && it.height > 0 }
+                ?.let { Control(System.identityHashCode(it), boundsInRow(it), true, it, actionable = it.isClickable) }
+            return categoryControls(search, density)
+        }
+        val controls = mutableListOf<Control>()
+        collectViews(row, controls)
+        if (categories) return categoryControls(findCategorySearch(controls, density), density)
+        val band = controls.filter { it.actionable }.distinctBy { it.bounds }.sortedBy { it.bounds.left }
+        if (band.size < 2) return emptyList()
+        val search = band.filter { it.search }.maxByOrNull { it.bounds.width() } ?:
+            // The home search field often exposes only the current trending phrase.
+            band.singleOrNull { it.bounds.width() >= 112f * density && it.bounds.width() >= row.width * .34f }
+        if (search == null || band.any { abs(it.bounds.centerY() - search.bounds.centerY()) > 12f * density }) return emptyList()
+        if (band.zipWithNext().any { (a, b) -> a.bounds.right > b.bounds.left + 3f * density }) return emptyList()
+        val inset = (2f * density).roundToInt()
+        val height = buttonHeight(density).coerceAtMost(
+            band.filter { it !== search }.minOf { it.bounds.width() - 2 * inset },
+        )
+        if (height <= 0) return emptyList()
+        val gap = (10f * density).roundToInt()
+        val centers = band.map { (it.avatar ?: it.anchor).centerX() }
+        val searchIndex = band.indexOf(search)
+        val alignedCenter = lastLeadingWindowX?.takeIf { searchIndex > 0 }
+            ?.let { (it - origin[0]).coerceIn(0, row.width - height) + height / 2 }
+            ?: centers.first()
+        val spans = BilibiliVisualPolicy.homeToolbarSpans(
+            band.map { BilibiliVisualPolicy.ToolbarSpan(it.anchor.left, it.anchor.right) },
+            centers, alignedCenter, searchIndex, height, gap, inset,
+        )
+        return band.mapIndexed { index, control ->
+            val span = spans[index]
+            val top = buttonTop(control, height)
+            val shift = span.center - centers[index]
+            control.copy(bounds = Rect(span.left, top, span.right, top + height), search = control === search,
+                foregroundDx = if (control === search && abs(shift) > 8f * density) 0 else shift)
+        }
+    }
+
+    private fun findCategorySearch(controls: List<Control>, density: Float): Control? {
+        val edgeDistance = 72f * density
+        val compact = controls.filter {
+            it.bounds.width() <= 60f * density &&
+                minOf(it.bounds.centerX(), row.width - it.bounds.centerX()) <= edgeDistance
+        }
+        return compact.filter { it.search }.maxWithOrNull(
+            compareBy<Control> { resourceName(it.native) in categorySearchIds }
+                .thenBy { it.actionable }.thenBy { it.bounds.width() },
+        ) ?: compact.distinctBy { it.bounds }.singleOrNull {
+            val edge = if (row.layoutDirection == View.LAYOUT_DIRECTION_RTL) it.bounds.centerX()
+                else row.width - it.bounds.centerX()
+            it.actionable && !it.label && !it.selected && edge <= edgeDistance &&
+                resourceName(it.native) != "category_click_area" &&
+                controls.any { tab -> tab !== it && (tab.label || tab.selected) && !tab.search }
+        }
+    }
+
+    private fun categoryControls(search: Control?, density: Float): List<Control> {
+        val height = buttonHeight(density)
+        if (height <= 0) return emptyList()
+        val top = search?.let { buttonTop(it, height) } ?: (row.height - height) / 2
+        val inset = (CATEGORY_EDGE_INSET_DP * density).roundToInt()
+        val group = Rect(inset, top, row.width - inset, top + height)
+        if (search == null) return listOf(Control(Int.MIN_VALUE, group, false))
+        val slot = search.bounds
+        val center = when {
+            search.native == null && slot.width() < height && slot.right >= row.width - 1 -> slot.left + height / 2
+            search.native == null && slot.width() < height && slot.left <= 1 -> slot.right - height / 2
+            else -> slot.centerX()
+        }
+        val searchBounds = capsule(center, top, height, height)
+        if (searchBounds.right <= 0 || searchBounds.left >= row.width) return listOf(Control(Int.MIN_VALUE, group, false))
+        val visibleWidth = minOf(row.width, searchBounds.right) - maxOf(0, searchBounds.left)
+        val gap = (5f * density * visibleWidth / height).roundToInt()
+        val searchOnRight = center >= row.width / 2
+        if (searchOnRight) group.right = minOf(group.right, searchBounds.left - gap)
+        else group.left = maxOf(group.left, searchBounds.right + gap)
+        if (group.width() < height) return emptyList()
+        val divider = (if (searchOnRight) minOf(slot.left, searchBounds.left) else
+            maxOf(slot.right, searchBounds.right)).coerceIn(0, row.width)
+        val searchInk = if (searchOnRight) Rect(divider, 0, row.width, row.height) else Rect(0, 0, divider, row.height)
+        val categoryInk = if (searchOnRight) Rect(0, 0, divider, row.height) else Rect(divider, 0, row.width, row.height)
+        return listOf(Control(Int.MIN_VALUE, group, false, ink = categoryInk),
+            search.copy(bounds = searchBounds, search = true, ink = searchInk))
+    }
+
+    // Sketch's toolbar example uses a 44.dp circle and a long button of the same height.
+    private fun buttonHeight(density: Float) = minOf(row.width, row.height, (44f * density).roundToInt())
+
+    private fun buttonTop(anchor: Control, height: Int) =
+        ((anchor.avatar ?: anchor.anchor).centerY() - height / 2).coerceIn(0, row.height - height)
+
+    private fun capsule(center: Int, top: Int, width: Int, height: Int): Rect {
+        val left = center - width / 2
+        return Rect(left, top, left + width, top + height)
+    }
+
+    private fun collectViews(view: View, output: MutableList<Control>) {
+        if (!view.isShown || output.size >= 24) return
+        if (view.javaClass.name == "androidx.compose.ui.platform.AndroidComposeView") {
+            val owner = XposedHelpers.callMethod(view, "getSemanticsOwner") ?: return
+            val obfuscated = owner.javaClass.name == "b1.z" &&
+                owner.javaClass.getDeclaredMethod("a").returnType.name == "b1.v"
+            val root = if (obfuscated) XposedHelpers.callMethod(owner, "a") else {
+                runCatching { XposedHelpers.callMethod(owner, "getUnmergedRootSemanticsNode") }.getOrNull()
+                    ?: XposedHelpers.callMethod(owner, "getRootSemanticsNode")
+            }
+            if (root != null) collectSemantics(root, output, 0, obfuscated)
+            return
+        }
+        val search = view !== row && view.isEnabled && isSearchView(view)
+        if (view !== row && view.isEnabled && (view.isClickable || categories && search)) {
+            val bounds = boundsInRow(view)
+            if (accept(bounds, search && categories)) {
+                val avatar = if (!categories && !search && bounds.centerX() < row.width / 4)
+                    findAvatar(view)?.let(::avatarBounds)?.takeIf { bounds.contains(it) } else null
+                output += Control(System.identityHashCode(view), bounds, search, view,
+                    label = view.contentDescription?.isNotBlank() == true || view is TextView,
+                    selected = view.isSelected, actionable = view.isClickable, avatar = avatar)
+                if (!categories || search && view.isClickable) return
+            }
+        }
+        if (view is ViewGroup) for (index in 0 until view.childCount) collectViews(view.getChildAt(index), output)
+    }
+
+    private fun boundsInRow(view: View): Rect {
+        view.getLocationInWindow(position)
+        val left = position[0] - origin[0]
+        val top = position[1] - origin[1]
+        return Rect(left, top, left + view.width, top + view.height)
+    }
+
+    private fun findAvatar(view: View): ImageView? {
+        if (!view.isShown) return null
+        if (view is ImageView && view.drawable != null) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            findAvatar(view.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+
+    private fun avatarBounds(view: ImageView): Rect {
+        val bounds = boundsInRow(view)
+        val drawable = view.drawable ?: return bounds
+        val ink = RectF(drawable.bounds)
+        view.imageMatrix.mapRect(ink)
+        ink.offset((bounds.left + view.paddingLeft).toFloat(), (bounds.top + view.paddingTop).toFloat())
+        if (!ink.intersect(RectF(bounds))) return bounds
+        return Rect().also { ink.round(it) }
+    }
+
+    private fun collectSemantics(node: Any, output: MutableList<Control>, depth: Int, obfuscated: Boolean): SemanticsResult {
+        if (depth >= 16 || output.size >= 24) return SemanticsResult(false, false)
+        // The retained host DEX maps i(ZZZ) to children, n() to the
+        // unmerged configuration and h() to LayoutCoordinates.boundsInWindow.
+        if (obfuscated && node.javaClass.name != "b1.v") return SemanticsResult(false, false)
+        val childList = if (obfuscated) XposedHelpers.callMethod(node, "i", true, false, false)
+            else XposedHelpers.callMethod(node, "getChildren")
+        val children = childList as? List<*> ?: emptyList<Any>()
+        var hasActionChild = false
+        var childSearch = false
+        var avatar: Rect? = null
+        for (child in children.filterNotNull()) {
+            val result = collectSemantics(child, output, depth + 1, obfuscated)
+            hasActionChild = hasActionChild || result.action
+            childSearch = childSearch || result.search
+            if (avatar == null) avatar = result.avatar
+        }
+        val config = XposedHelpers.callMethod(node, if (obfuscated) "n" else "getConfig") as? Iterable<*>
+            ?: return SemanticsResult(hasActionChild, childSearch, avatar)
+        val values = config.filterIsInstance<Map.Entry<*, *>>().associate {
+            val key = it.key?.let { key ->
+                if (obfuscated && key.javaClass.name == "b1.U") field(key, "a").get(key) as? String
+                else runCatching { XposedHelpers.callMethod(key, "getName") as? String }.getOrNull()
+                    ?: key.toString().substringAfterLast(": ")
+            }
+            key to it.value
+        }
+        val ownSearch = listOf("ContentDescription", "TestTag", "Text").any { searchLabel(values[it]?.toString().orEmpty()) }
+        val ownAvatar = !categories && listOf("ContentDescription", "TestTag").any {
+            avatarLabel(values[it]?.toString().orEmpty())
+        }
+        val search = childSearch || ownSearch
+        val actionable = !hasActionChild && "OnClick" in values && "Disabled" !in values
+        if (!actionable && !(categories && ownSearch) && !ownAvatar) return SemanticsResult(hasActionChild, search, avatar)
+        val rect = XposedHelpers.callMethod(node, if (obfuscated) "h" else "getBoundsInWindow")
+            ?: return SemanticsResult(hasActionChild, search, avatar)
+        if (obfuscated && rect.javaClass.name != "androidx.compose.ui.geometry.Rect") {
+            return SemanticsResult(hasActionChild, search, avatar)
+        }
+        fun edge(method: String, member: String): Int =
+            (if (obfuscated) field(rect, member).getFloat(rect) else (XposedHelpers.callMethod(rect, method) as Number).toFloat())
+                .roundToInt()
+        val bounds = Rect(edge("getLeft", "a") - origin[0], edge("getTop", "b") - origin[1],
+            edge("getRight", "c") - origin[0], edge("getBottom", "d") - origin[1])
+        if (ownAvatar && avatar == null && !bounds.isEmpty) avatar = bounds
+        if (!accept(bounds, search && categories) || !actionable && !(categories && ownSearch)) {
+            return SemanticsResult(hasActionChild, search, avatar)
+        }
+        val label = listOf("Text", "ContentDescription").any { values[it]?.toString()?.let { text -> text.isNotBlank() && text != "[]" } == true }
+        val id = if (obfuscated) field(node, "f").getInt(node) else XposedHelpers.callMethod(node, "getId") as Int
+        output += Control(id, bounds, search, label = label, selected = values["Selected"] == true,
+            actionable = actionable, avatar = avatar?.takeIf { bounds.contains(it) })
+        return SemanticsResult(actionable || hasActionChild, search, avatar)
+    }
+
+    private fun field(owner: Any, name: String): Field = fields.getOrPut(owner.javaClass to name) {
+        owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
+    }
+
+    private fun accept(bounds: Rect, searchAnchor: Boolean = false): Boolean {
+        val density = row.resources.displayMetrics.density
+        if (searchAnchor) return bounds.width() > 0 && bounds.height() >= 14f * density &&
+            bounds.width() <= 72f * density && bounds.right > 0 && bounds.left < row.width &&
+            bounds.bottom > 0 && bounds.top < row.height
+        return bounds.width() >= 22f * density && bounds.height() >= 20f * density &&
+            bounds.width() < row.width * .86f && bounds.left >= -2f * density && bounds.right <= row.width + 2f * density &&
+            bounds.top >= -2f * density && bounds.bottom <= row.height + 2f * density
+    }
+
+    private fun restoreSearchBackground() {
+        searchBackground?.let { (view, old) -> if (view.background == null) view.background = old }
+        searchBackground = null
+    }
+
+    fun release() {
+        restoreSearchBackground()
+        parts.forEach { release(it.surface) }
+        parts.clear()
+        foreground?.discardDisplayList()
+        foreground = null
+        fusion.release()
+        row.removeOnAttachStateChangeListener(fusion)
+    }
+
+    private fun release(surface: BilibiliTopBarGlass) {
+        surface.release()
+        surface.callback = null
+    }
+
+    override fun draw(canvas: Canvas) {
+        val surfaces = parts.map { it.surface }
+        if (!categories || parts.none { it.control.search && !bounds.contains(it.control.bounds) }) {
+            fusion.drawSurfaces(canvas, bounds, surfaces)
+            return
+        }
+        val save = canvas.save()
+        try {
+            canvas.clipRect(bounds)
+            fusion.drawSurfaces(canvas, bounds, surfaces)
+        } finally {
+            canvas.restoreToCount(save)
+        }
+    }
+    override fun invalidateDrawable(who: Drawable) = invalidateSelf()
+    override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) = scheduleSelf(what, `when`)
+    override fun unscheduleDrawable(who: Drawable, what: Runnable) = unscheduleSelf(what)
+    override fun setAlpha(alpha: Int) = Unit
+    override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+    @Deprecated("Deprecated in Android")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+
+    companion object {
+        const val CATEGORY_EDGE_INSET_DP = 2f
+        // The legacy HomeFragmentV2 adds these to its native category row at runtime.
+        private val categorySearchIds = setOf("search_click_area", "search_image")
+        private val searchIds = setOf("iv_search", "iv_search_icon", "dy_iv_search", "container_top_search",
+            "iv_search_container", "search", "search_icon", "search_button") + categorySearchIds
+        private fun searchLabel(label: String) = "搜索" in label || "搜尋" in label || "search" in label.lowercase()
+        private fun avatarLabel(label: String) =
+            "\u5934\u50cf" in label || "\u982d\u50cf" in label || "avatar" in label.lowercase()
+        private fun resourceName(view: View?): String? =
+            view?.takeIf { it.id != View.NO_ID }?.let { runCatching { it.resources.getResourceEntryName(it.id) }.getOrNull() }
+
+        fun isSearchView(view: View): Boolean =
+            resourceName(view) in searchIds || searchLabel(view.contentDescription?.toString().orEmpty())
+    }
+}

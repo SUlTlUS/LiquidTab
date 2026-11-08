@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidTab · 小黑盒</string>
+    <string name="xposed_description">小黑盒 1.3.399：普通液态玻璃底栏与 BetterHeybox 增强功能。</string>
+    <array name="xposedscope"><item>com.max.xiaoheihe</item></array>
+</resources>

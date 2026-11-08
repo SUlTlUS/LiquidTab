@@ -12,6 +12,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
@@ -78,9 +83,25 @@ internal fun MeloXBottomChrome(
     modifier: Modifier = Modifier,
     miniPlayer: @Composable (compactProgress: Float) -> Unit,
     showSearch: Boolean = true,
+    animateSearchVisibility: Boolean = false,
 ) {
     val tabsBackdrop = rememberLayerBackdrop()
     val dockScope = rememberCoroutineScope()
+    val searchReveal = remember {
+        Animatable(if (animateSearchVisibility) 0f else if (showSearch) 1f else 0f)
+    }
+    LaunchedEffect(showSearch, animateSearchVisibility) {
+        val target = if (showSearch) 1f else 0f
+        if (animateSearchVisibility) {
+            searchReveal.animateTo(target, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+        } else {
+            searchReveal.snapTo(target)
+        }
+    }
+    // One progress drives the action and both neighboring width budgets.
+    // Non-opted-in integrations keep their original immediate visibility.
+    val searchPresence = if (animateSearchVisibility) searchReveal.value.coerceIn(0f, 1f)
+        else if (showSearch) 1f else 0f
     val rawProgress by animateFloatAsState(
         targetValue = if (minimized) 1f else 0f,
         // 展开 / 收缩各用**一条完整弹簧**（方向不同、手感不同）：
@@ -131,10 +152,10 @@ internal fun MeloXBottomChrome(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .then(if (LocalMeloXApplyInsets.current) Modifier.navigationBarsPadding() else Modifier)
             // Mei keeps the 64dp navigation capsule 8dp above the gesture
             // inset, giving the dock the same breathing room as iOS.
-            .padding(bottom = 8.dp),
+            .padding(bottom = if (LocalMeloXApplyInsets.current) 8.dp else 0.dp),
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -152,7 +173,7 @@ internal fun MeloXBottomChrome(
             val searchGap = ChromeSearchGap
             val compactGap = 8.dp
             val expandedNavWidth =
-                maxWidth - horizontalMargin * 2 - if (showSearch) searchGap + ChromeExpandedSize else 0.dp
+                maxWidth - horizontalMargin * 2 - (searchGap + ChromeExpandedSize) * searchPresence
             // 宽度就是弹簧本身：lerpDpBouncy 不夹取，展开方向 f<0 会让胶囊长到
             // 272 + 6.02 = 278.02dp —— **不需要按预算压缩、也不需要限幅**，因为展开那条
             // 弹簧（MeloXSprings.BottomBarExpandBounce）本来就是照着这点余地定出来的。
@@ -172,7 +193,7 @@ internal fun MeloXBottomChrome(
 
             val desiredCompactMiniVisibleWidth =
                 (maxWidth - horizontalMargin * 2 - compactSize - compactGap -
-                    if (showSearch) compactSize + compactGap else 0.dp)
+                    (compactSize + compactGap) * searchPresence)
                     .coerceAtLeast(80.dp)
             val compactMiniWrapperWidth = desiredCompactMiniVisibleWidth
             val compactMiniWrapperX = horizontalMargin + compactSize + compactGap
@@ -259,6 +280,8 @@ internal fun MeloXBottomChrome(
             ) {
                 val density = LocalDensity.current
                 val tabCount = primaryTabs.size.coerceAtLeast(1)
+                val panelDecoration = LocalMeloXPanelDecoration.current
+                val currentActionTabs by rememberUpdatedState(LocalMeloXActionTabs.current)
 
                 // BiliNext L152-156：tabWidth = (maxWidth − 20dp) / n（= 两侧 10dp padding）
                 val tabWidth = (maxWidth - 20.dp) / tabCount
@@ -346,10 +369,11 @@ internal fun MeloXBottomChrome(
                         },
                         onDragStopped = {
                             val target = targetValue.roundToInt().coerceIn(0, tabCount - 1)
-                            animateToValue(target.toFloat())
+                            val actionOnly = currentPrimaryTabs[target].first in currentActionTabs
+                            animateToValue(if (actionOnly) currentSelectedIndex.coerceAtLeast(0).toFloat() else target.toFloat())
                             // ⚠ 用 `currentSelectedIndex`（rememberUpdatedState）而不是捕获死的
                             //   `selectedIndex` —— 见上面 currentSelectedIndex 的长注释。
-                            if (target != currentSelectedIndex) {
+                            if (actionOnly || target != currentSelectedIndex) {
                                 currentOnSelect(currentPrimaryTabs[target].first)
                             }
                             dockScope.launch {
@@ -401,7 +425,7 @@ internal fun MeloXBottomChrome(
                 val tabScale: () -> Float = { lerp(1f, 1.2f, dampedDock.pressProgress) }
                 // BiliNext L130：`accentColor = if (isDarkTheme) TabAccentDark else TabAccentLight`。
                 // MeloX 保留自己的口径 —— 强调色 = 主题红（与选中 tab / 收缩态圆心标一致）。
-                val accentColor = MeloXSystemColors.Red
+                val accentColor = meloXAccentColor()
 
                 // ══ Layer 1：可见面板（BiliNext 原样）════════════════════════════
                 // ⚠ **收缩态必须把 tab 行淡出**（2026-09-25 修 bug）：
@@ -425,6 +449,7 @@ internal fun MeloXBottomChrome(
                             // 指示器有高光、底栏却纹丝不动，读起来像「按压没生效」。
                             pressProgress = dampedDock.pressProgress,
                         )
+                        .meloXPanelDecoration(navShape, panelDecoration, navHeight)
                         .then(dockHighlight.modifier)
                         .height(navHeight)
                         .fillMaxWidth(),
@@ -501,7 +526,7 @@ internal fun MeloXBottomChrome(
                             color = if (selectedTab == AppTab.Search) {
                                 MaterialTheme.colorScheme.onSurface
                             } else {
-                                MeloXSystemColors.Red
+                                meloXAccentColor()
                             },
                             selected = selectedTab != AppTab.Search,
                         )
@@ -521,6 +546,7 @@ internal fun MeloXBottomChrome(
                                 surfaceColor = bottomGlassSurfaceColor(),
                                 pressProgress = dampedDock.pressProgress,
                             )
+                            .meloXPanelDecoration(navShape, panelDecoration, navHeight)
                             .then(dockHighlight.modifier)
                             .height(dropletHeight)
                             .fillMaxWidth()
@@ -602,13 +628,19 @@ internal fun MeloXBottomChrome(
                 }
             }
 
-            if (showSearch) {
+            if (showSearch || searchPresence > 0f) {
             val searchContentDescription = AppTab.Search.titleFor()
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .offset(x = -horizontalMargin, y = 0.dp)
                     .size(searchSize)
+                    .then(if (animateSearchVisibility) Modifier.graphicsLayer {
+                        alpha = searchPresence
+                        scaleX = 0.82f + 0.18f * searchPresence
+                        scaleY = scaleX
+                        translationY = (1f - searchPresence) * 6.dp.toPx()
+                    } else Modifier)
                     // 搜索键材质与底栏 nav 胶囊完全同源：同样走
                     // meloXLiquidBottomBar（vibrancy + blur + lens，且只叠
                     // surfaceColor、不额外加 Screen 白纱与 Hue tint），
@@ -619,9 +651,12 @@ internal fun MeloXBottomChrome(
                         surfaceColor = bottomGlassSurfaceColor(),
                         refractionHeight = lerpDp(10.dp, 8.dp, bounceFrac),
                     )
-                    .clickable(role = Role.Button) { onSelect(AppTab.Search) }
+                    .clickable(enabled = showSearch && searchPresence > 0.5f, role = Role.Button) {
+                        onSelect(AppTab.Search)
+                    }
                     .semantics {
                         contentDescription = searchContentDescription
+                        if (!showSearch) @Suppress("DEPRECATION") invisibleToUser()
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -630,7 +665,7 @@ internal fun MeloXBottomChrome(
                     modifier = Modifier.size(lerpDp(28.dp, 27.dp, bounceFrac)),
                     // ⚠ 搜索键的字形同样不能写死 —— 它读的是同一个被插值的 scheme。
                     color = if (selectedTab == AppTab.Search) {
-                        MeloXSystemColors.Red
+                        meloXAccentColor()
                     } else {
                         MaterialTheme.colorScheme.onSurface
                     },
@@ -672,7 +707,7 @@ private fun RowScope.RootTabButton(
     val desiredForeground = when {
         colorFilterTint != null -> colorFilterTint
         // `selectedTint`（毛玻璃模式的强调色）与 `selected` 同色、同动画路径。
-        selected || selectedTint -> MeloXSystemColors.Red
+        selected || selectedTint -> meloXAccentColor()
         // 回到 `colorScheme.onSurface` —— 外层 `BottomBarToneTheme` 已经把整套配色
         // 插值过，这个读值自己就会跟着动，**不需要**再在这里写端点。
         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
@@ -713,13 +748,17 @@ private fun RowScope.RootTabButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        LocalMeloXTabContents.current[AppTab.valueOf(glyph.name)]?.let { nativeContent ->
+            nativeContent(Modifier.fillMaxSize(), foreground, selected)
+            return@Column
+        }
         RootGlyphIcon(
             glyph = glyph,
             modifier = Modifier.size(24.dp),
             color = foreground,
             selected = selected,
         )
-        Text(
+        if (LocalMeloXShowLabels.current) Text(
             text = title,
             modifier = Modifier.graphicsLayer { alpha = labelAlpha },
             fontSize = 11.sp,
@@ -735,6 +774,20 @@ private fun RowScope.RootTabButton(
             },
             color = foreground,
         )
+    }
+}
+
+/** A native skin follows the glass transform and stays inside the actual capsule. */
+private fun Modifier.meloXPanelDecoration(
+    shape: Shape, decoration: MeloXPanelDecoration?, panelHeight: Dp,
+): Modifier = if (decoration == null) this else drawWithCache {
+    val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
+    val overflow = (panelHeight.toPx() - size.height) / 2f
+    onDrawWithContent {
+        clipPath(path) {
+            inset(vertical = -overflow) { decoration() }
+        }
+        drawContent()
     }
 }
 

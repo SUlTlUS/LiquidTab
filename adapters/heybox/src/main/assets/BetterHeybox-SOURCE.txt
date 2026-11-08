@@ -1,0 +1,10 @@
+BetterHeybox non-glass feature sources
+Copyright (C) 2026 Mrmiaomrzh
+License: GPL-3.0-or-later; see licenses/BetterHeybox-LICENSE.txt
+Upstream: https://github.com/Mrmiaomrzh/BetterHeybox
+Revision: 434483f136886d5720d0df03863d97749e5cf1aa
+LiquidTab changes: ordinary glass adapter, legacy LSPosed callback bridge,
+host-local preferences and settings, and Heybox 1.3.399 / 1148 compatibility.
+The upstream hidden account watermark overlay is not installed.
+This modified build is maintained in LiquidTab and is not an upstream release.
+Modified sources: adapters/heybox/src/main/ in the LiquidTab source workspace.

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidTab · 動畫瘋</string>
+    <string name="xposed_description">LiquidTab anigamer adaptation template.</string>
+    <array name="xposedscope">
+        <item>tw.com.gamer.android.animad</item>
+    </array>
+</resources>

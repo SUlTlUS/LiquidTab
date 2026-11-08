@@ -1,5 +1,24 @@
 # 网易云音乐 MeloX TabBar
 
+## 2026-10-30 高光恢复导入默认样式
+
+MeloX 恢复最初导入时的 `Highlight.Default`：描边 0.5dp、模糊 0.25dp、
+白色 alpha 0.5、Plus 混合、falloff 1，明暗及按压强度沿用原始公式。
+保留共用姿态采样与启动过渡，仅将传感器方向映射到默认高光的 angle；
+直立或平放时采用 90° 上下方向作为初始位置。Sketch 外阴影及此前的构建瘦身继续生效。
+
+## 2026-10-30 与普通底栏共用陀螺仪高光
+
+网易云与 MX 的 MeloX 宿主通过 `common/src/melox/java` 接入普通底栏的
+`BloomTiltTracker`、双光源 shader 与 `bloomLightDirection`，不另开传感器监听。
+外框（含搜索/播放胶囊与迷你播放器）采用 -45° 光源偏转，选中水珠采用 +90°；
+保持 MeloX 原有的按压、静息亮度与玻璃几何。毛玻璃分支也绘制该高光。
+横竖屏按显示旋转换算；设备接近平放或没有传感器时保留默认方向。
+姿态变化只失效高光绘制，宿主不可见、生命周期暂停或 composition 销毁时注销采样客户。
+
+已通过网易云/MX Debug Kotlin 编译、4 项光源方向回归与 11 项 MeloX 单元测试。
+未安装或操作设备；倾斜跟随、明暗观感及后台恢复仍需实机验收。
+
 2026-10-25，按用户要求加入现有模块，不创建独立应用。
 
 目标包为网易云音乐 com.netease.cloudmusic。用户提供的9.6.13（9006013）及9.6.15（9006015）已离线核对接口与资源；2.1.84起按运行时能力检测启用，不再限制固定版本号。混淆方法只采用已知签名或唯一结构匹配；无法确认时保留原生导航/播放条。未来界面或接口重大变化仍可能需要更新模块。
@@ -256,6 +275,119 @@ NeteaseTopBar 现在遍历标题所在首页框架，按每个实际 View 分别
 两次只读探针取得上述实际层级；随后临时 padding 验证探针未返回输出，未将其当作修改已生效证据。Frida 注入器报告 SELinux policy ENOMEM，但未修改 SELinux 设置；各探针通过 Ctrl+C 退出，最终包验证通过重新启动应用清理注入状态。
 
 最终 2.1.76 Debug/Release Kotlin 编译、Release 构建、签名、导入哈希、作用域及 9 类/38 方法 APK 契约检查通过，已安装到 192.168.1.148:33139，设备确认 code294/name2.1.76-bilibili。冷启动 Status ok，PID 26961 crash buffer 为空。`C:/tmp/liquidtab-netease/podcast-276.png` 显示播客页分类按钮及文字滚到导航/状态栏后方，被连续模糊；`book-276.png` 显示听书排行的封面与文字同样进入顶部模糊区域。对比 `mask-ready.png` 中原先 y=305 起才绘制正文，固定纯色区已不再遮挡滚动正文。当前蓝紫色自定义皮肤的两页已实机验证，其他 ROM/主题及 RN 页面全部交互未穷尽回归。APK SHA-256：`3ecb0afcba734c980a31deafbcf94b243697ff9de7b3e3e8d4ab924d6315e186`。
+
+## 2.1.110 按用户要求直接限制拖拽范围
+
+用户新截图显示 2.1.109 的覆盖层仍有图案截断、发布图案放大移出的异常，随后要求
+直接限制拖拽范围。本轮删除图标覆盖层，恢复原生 View 动画与原生图标绘制路径。
+
+关注页每轴最大位移限制为 4dp，并在每次按下时根据图标实际透明边距、原控件窗口
+及至页头的祖先可用区域进一步收紧。测量失败、原生裁剪窗口不一致或无余量时
+对应方向保持原位，不猜测更大范围。只在按下时做一次软件透明度测量，测量位图
+立即回收，不参与显示。玻璃和原控件使用同一个受限位移；关注页关闭按压扩张，
+保留按压高光及松手回弹，不改变原生图标大小、alpha、布局或监听器。
+首页及其他应用继续使用原交互参数。
+
+新增四项边界测试，覆盖极端手势、非对称留白及祖先范围交集、满尺寸发布图标
+保持原位、已有裁剪不一致时不强制跳位。当前网易云单元测试 28 项通过。
+Debug/Release 构建、Release lintVital、其他两个 flavor 的 Debug Kotlin 编译通过。
+
+API 36.1 / host GPU 固定逐图标 Canvas.clipRect 测试页中，大幅向右下拖动后
+红色图案边界从 `(662,552)-(732,622)` 变为 `(672,562)-(743,633)`，中心位移
+10.5px（该密度下 4dp），尺寸不放大，边缘 1px 差为分数像素平移的抗锯齿。
+原生图标 alpha/平移/缩放属性检查通过；松手后图标 ROI 像素恢复完全一致。
+测试页不是网易云真机，当前仍无手机连接，实际页面仍待用户安装验收。
+
+签名、16KiB zipalign 与网易云独立包作用域/隔离检查通过。交付
+`dist/LiquidTab-2.1.110-netease-release.apk`，versionCode=328，18,644,950 字节。
+SHA-256：`af2bda12140b9f134d6b5ada2a345a866bb1553c1855db786db44cc809a47f78`。
+
+## 2.1.109 绕开图标父容器的固定绘制裁剪（已撤销覆盖层）
+
+用户确认 2.1.108 仍是玻璃轮廓完整、内部图标被裁切。此前独立测试页没有模拟
+父容器在 drawChild/dispatchDraw 中直接裁剪原始按钮矩形，因而只证明普通原生
+动画能拖动图案，不能证明这种裁剪被绕开。
+
+本轮先在相同测试页添加固定的逐图标 Canvas.clipRect，用 2.1.108 复现：拖动时
+搜索/发布图案被截断，外层玻璃完整。原生 View Animation 仍在原父分支的裁剪
+内执行。此为本地机制复现，没有取得当前网易云进程的裁剪实现或真机层级。
+
+关注页改用临时 ViewOverlay，按同一玻璃矩阵绘制原生图标 View 的实时 draw 内容，
+绕开其原父容器的 drawChild 裁剪窗口。包含背景、ImageView drawable 和菜单子项，
+使用原生资源、状态及 imageMatrix，不使用截图或替代图标。活动期间暂存并隐藏
+原控件 alpha，原控件继续接收原生事件；释放、停用、detach/release 时移除覆盖层并
+恢复 alpha。布局、View 平移/缩放、原 Animation 与监听器不被替换。其他适配器的
+Canvas 内容变换及玻璃材质保持原路径。
+
+API 36.1 / host GPU 的同一固定裁剪用例：旧版拖动中红色发布图案像素边界为
+`(694,573)-(749,639)`，右/下方为直线截断；新版为完整圆形
+`(694,572)-(770,649)`，搜索图案完整。右下和左上两个方向的拖动均检查；释放后
+两个图标的 ROI 像素均与静止时一致，原 alpha 恢复。玻璃边缘少量抗锯齿像素差
+没有算作图标区域恢复失败。截图保存在 `captures/top-glass/netease-clip108-drag.png`
+和 `captures/top-glass/netease-clip109-drag.png`。
+
+本轮测试宿主最初在连续手势中触发上一手势的延迟断言，已用手势序号隔离；该
+测试宿主仅位于 debug source set。修正后同一进程连续长按发布、搜索均触发原生
+click 回调，透明度恢复断言通过，该进程无 AndroidRuntime 异常。
+Release 不包含该页面。没有真机连接，网易云
+实际关注页的图标、菜单及点击仍需用户验收。
+
+Debug/Release 构建、Release lintVital、24 项现有单元测试、其他两个 flavor 的
+Debug Kotlin 编译及网易云独立包作用域/适配器隔离检查通过；签名与 16KiB
+zipalign 检查通过。交付 `dist/LiquidTab-2.1.109-netease-release.apk`，
+versionCode=327，18,644,950 字节，SHA-256：
+`bcac81c3d65f47ee77821ccc0c1909a8276d8a3f88c3ce8d023800d94f8c2298`。
+
+## 2.1.108 图标随完整原生 View 拖动（用户确认内部图标仍裁切）
+
+用户实测 2.1.107 图标没有跟随拖动，因此上一版的父容器 drawChild Hook 不作为有效
+交付依据。Android 硬件加速的子项 invalidation 可以复用父容器 display list，不能
+依赖每帧重新进入 drawChild；本轮移除上一版新增的 drawChild Hook 模式。
+
+关注页按钮改用原生 View Animation，对完整按钮的背景、内容和缓存子 RenderNode
+应用与玻璃相同的矩阵。原生动画驱动其所在绘制分支更新，不依赖 Xposed 图标绘制
+Hook，不修改 View 的 translation/scale 或布局属性。矩阵计算与原 Canvas 内容
+变换共用入口；原有菜单图形居中继续保留。按压开始保存已有 View Animation 并在
+当前矩阵中组合；回弹结束、关闭效果、detach/release 时按所有权恢复，应用替换的
+动画不被恢复逻辑覆盖。没有增加生产依赖或图片资源。
+
+API 36.1 / host GPU 独立测试页使用普通 ImageView 和以背景绘制发布图案的 View，
+放在缓存的嵌套 FrameLayout 中，不启用 Xposed 内容 Hook。两次拖动中两个图案均
+跟随玻璃缩放和移动，圆形发布图案完整。第二次拖动时红色图案像素边界由
+`(662,552)-(732,622)` 变为 `(691,570)-(767,646)`；释放后回到原边界，
+按钮 ROI `(200,460)-(950,800)` 的 RGB 像素差全部为 0。运行时断言确认动画激活、
+View 的 translation/scale 属性未变，释放后两个临时 Animation 均清除；无
+AndroidRuntime 异常。这仅验证共享动画机制，未安装到用户真机或验收网易云页面。
+模拟器测试临时将 animator_duration_scale 从 0 改为 1，测试后恢复为 0。
+
+Debug/Release 构建、Release lintVital、24 项现有单元测试、其他两个 flavor 的
+Debug Kotlin 编译及包作用域/隔离检查通过。签名及 16KiB zipalign 检查通过。
+交付 `dist/LiquidTab-2.1.108-netease-release.apk`，versionCode=326。
+
+## 2.1.107 关注页菜单居中与拖动裁剪（用户反馈图标未跟随）
+
+用户截图显示菜单图形偏离圆形玻璃中心，右侧搜索和发布图案在拖动时出现直线截断。
+关注页补用 `NeteaseTopControls.alignMenuIcon`：按原生 Drawable 的可见像素、
+ImageView imageMatrix 和 padding 将菜单图形居中到原生点击容器，停用时恢复。
+不对关注标题增加玻璃。
+
+关注页操作按钮改在各自父容器的 `drawChild` 边界变换完整原生 View，覆盖背景、
+图案及内部子控件，避免只变换 onDraw/dispatchDraw 内容而遗漏背景，或在控件固定
+绘制窗口内移动图案。位移、缩放中心仍来自同一玻璃表面，父容器坐标计入 scrollX/Y；
+沿用动画期间的祖先裁剪租约及回弹恢复，不修改按钮布局或接管点击事件。
+该绘制模式仅由关注页按钮启用，其他适配继续使用原内容绘制边界。
+
+定位依据为当前适配源码、本机 Android 37 ViewGroup/ImageView 绘制源码，以及
+历史 `C:/tmp/liquidtab-netease/follow.xml`（菜单为 FrameLayout 内的 menu_icon，
+searchIcon 为 ImageView，postBtn 为 View）。历史层级不代表当前设备状态；
+REA Android provider 因未配置 JADX MCP JAR 不可用，未获得新的反编译或运行证据。
+本轮离线构建，未安装或运行设备交互，实际居中、拖动和回弹仍需实机验收。
+
+验证：网易云 Debug/Release Kotlin 编译、Release 构建（含 lintVital）、24 项现有
+单元测试通过；共享绘制接口的哔哩哔哩和 MX Player Debug Kotlin 编译通过。
+APK 的网易云独立包身份、作用域、MeloX/适配器隔离、签名及 16KiB zipalign
+检查通过。交付 `dist/LiquidTab-2.1.107-netease-release.apk`，versionCode=325，
+18,644,950 字节。以上离线检查不代表截图问题已经通过实机视觉验收。
 
 ## 2.1.79/80 关注、我的页顶部
 

@@ -31,3 +31,8 @@ hs_err_pid*.log
 .codex-*
 .*.png
 .*.xml
+/.tmp/
+/NUL
+__pycache__/
+*.pyc
+*.pyo

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidTab · TapTap</string>
+    <string name="xposed_description">TapTap 原生导航液态玻璃适配</string>
+    <array name="xposedscope">
+        <item>com.taptap</item>
+    </array>
+</resources>

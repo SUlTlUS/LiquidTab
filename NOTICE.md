@@ -17,9 +17,18 @@ The Xposed declarations in `xposed-stubs/` are minimal compile-time API
 signatures and are excluded from the APK. The module relies on the runtime
 provided by the user's LSPosed installation; LSPosed itself is not bundled.
 
+The Netease and MX Player variants include the local `melox-tabbar` component,
+extracted from lladlam/MeloX-Android at commit
+`723aa764462386440b76aed5df362dadf63a096f` under GPL-3.0. Its AndroidLiquidGlass
+helper notices, source provenance and license files remain in the component and
+APK `META-INF/melox-tabbar/`. The MX action visibility animation is an optional
+local component change, tracked with original and merged hashes in
+`docs/melox-import.json`; existing integrations retain their default behavior.
+
 Dependency versions are declared in `app/build.gradle.kts`. Their upstream
-license texts and notices remain authoritative. No dependency source tree or
-binary archive is redistributed in this repository.
+license texts and notices remain authoritative. No complete dependency source
+tree or binary archive is redistributed in this repository. Adapted shader
+source is identified below.
 
 ## Rendering attribution: Kyant0 / AndroidLiquidGlass
 
@@ -34,3 +43,46 @@ Attribution does not mean that the complete upstream library is bundled, or
 that all blur, highlighting, native View integration and app adaptation code
 originates from this one project. Preserve upstream copyright and license
 headers wherever upstream source is adapted.
+
+## BetterHeybox feature adaptation
+
+The heybox flavor includes modified non-glass feature sources from
+[Mrmiaomrzh/BetterHeybox](https://github.com/Mrmiaomrzh/BetterHeybox),
+commit `434483f136886d5720d0df03863d97749e5cf1aa`, Copyright (C) 2026 Mrmiaomrzh,
+under GPL-3.0-or-later. Preserve the complete upstream license and additional
+notices in `third_party/BetterHeybox/LICENSE`. The source changes and provenance
+are described in `third_party/BetterHeybox/README.md` and `docs/HEYBOX_ADAPTATION.md`.
+The upstream glass renderers and modern libxposed API are not bundled; this
+flavor uses LiquidTab's existing ordinary glass renderer and legacy LSPosed entry.
+
+## Native top-bar bridge from LiquidGlass Sketch
+
+`common/src/main/java/io/github/offlineglass/rendering/SketchGlassShaders.kt`
+contains the shader source from the local `liquidglass_sketch` project's
+`liquidglass/.../backdrop/Shaders.kt`, originally Copyright 2025 Kyant under
+Apache License 2.0. The original copyright and license header is preserved.
+Only the package and editor-only language annotations were changed.
+
+`ViewportGlassMaterial.kt` and the native interaction in `NativeViewportGlass.kt`
+adapt Sketch's Backdrop lens, Highlight, Shadow and InteractiveHighlight
+behavior to existing native View headers. Source paths, parameter differences
+and SHA-256 provenance are documented in `docs/TOP_GLASS_SKETCH.md`.
+
+## LiquidGlass UI 2.0 runtime
+
+The current tab bars consume `dev.liquidglass:liquidglass-ui:2.0.1` from the
+local LiquidGlass Sketch distribution, including its transitive navigation and
+core artifacts. The upstream source is at `../liquidglass_sketch`; its license
+and attribution files remain in that project and the published artifacts.
+The older local `melox-tabbar` and Sketch interaction snapshots remain as
+historical source and are not packaged alongside the new library.
+
+The native View connection renderer and analytic highlighter binding are
+maintained in LiquidTab's `common/` source. `native_fusion_lens.agsl` and
+`native_fusion_feather.agsl` adapt the corresponding LiquidGlass Sketch
+shader sources, including the AndroidLiquidGlass/FlClash optical formulas.
+`NativeControlGeometry.kt` adapts Flutter's RSuperellipse octant fit,
+Copyright The Flutter Authors, under BSD-3-Clause. Its license is retained in
+`common/src/main/resources/META-INF/liquidtab/Flutter-LICENSE`. Provenance,
+local changes and upstream rollback checks are recorded in
+`docs/NATIVE_RENDERING_LOCAL_20261104.md`.

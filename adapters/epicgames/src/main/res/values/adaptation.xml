@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidTab · Epic Games</string>
+    <string name="xposed_description">LiquidTab epicgames adaptation template.</string>
+    <array name="xposedscope">
+        <item>com.epicgames.portal</item>
+    </array>
+</resources>

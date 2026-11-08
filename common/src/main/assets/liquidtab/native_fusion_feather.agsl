@@ -1,0 +1,67 @@
+// One continuous surface for a connected native group. Never feather a second material over old rims.
+uniform shader uContent;
+uniform int uCount;
+uniform float4 uPill0;
+uniform float4 uPill1;
+uniform float4 uPill2;
+uniform float4 uPill3;
+uniform float4 uPill4;
+uniform float4 uPill5;
+uniform float2 uPillScales[6];
+uniform float4 uBlends;
+uniform float uBlendLast;
+uniform float uDensity;
+uniform float uRim26;
+
+float4 pillAt(int i) {
+    if (i == 0) return uPill0;
+    if (i == 1) return uPill1;
+    if (i == 2) return uPill2;
+    if (i == 3) return uPill3;
+    if (i == 4) return uPill4;
+    return uPill5;
+}
+
+float2 pillScaleAt(int i) {
+    if (i == 0) return uPillScales[0];
+    if (i == 1) return uPillScales[1];
+    if (i == 2) return uPillScales[2];
+    if (i == 3) return uPillScales[3];
+    if (i == 4) return uPillScales[4];
+    return uPillScales[5];
+}
+
+float capsuleDistance(float2 p, float4 pill, float2 scale) {
+    float2 halfSize = pill.zw / scale;
+    float radius = min(halfSize.x, halfSize.y);
+    float2 q = abs(p - pill.xy) / scale - halfSize + radius;
+    return (length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius) * min(scale.x, scale.y);
+}
+
+float unionDistance(float2 p) {
+    float distance = capsuleDistance(p, uPill0, uPillScales[0]);
+    for (int i = 1; i < 6; ++i) {
+        if (i >= uCount) break;
+        float next = capsuleDistance(p, pillAt(i), pillScaleAt(i));
+        float k = max(i == 1 ? uBlends.x : i == 2 ? uBlends.y :
+            i == 3 ? uBlends.z : i == 4 ? uBlends.w : uBlendLast, .001);
+        float h = clamp(.5 + .5 * (next - distance) / k, 0.0, 1.0);
+        distance = mix(next, distance, h) - k * h * (1.0 - h);
+    }
+    return distance;
+}
+
+half4 main(float2 p) {
+    float d = unionDistance(p);
+    float coverage = 1.0 - smoothstep(-.5, .5, d);
+    half4 color = uContent.eval(p);
+    if (uRim26 > .001 && abs(d) < uRim26 + .5) {
+        float2 normal = float2(unionDistance(p + float2(.25, 0.0)) - unionDistance(p - float2(.25, 0.0)),
+            unionDistance(p + float2(0.0, .25)) - unionDistance(p - float2(0.0, .25)));
+        normal /= max(length(normal), .00001);
+        float light = abs(dot(normal, float2(.70710678, -.70710678)));
+        float alpha = .5 * light * (1.0 - smoothstep(uRim26 * .5, uRim26 + .5, abs(d)));
+        color = half4(min(color.rgb + half3(alpha), half3(color.a)), color.a);
+    }
+    return color * half(coverage);
+}

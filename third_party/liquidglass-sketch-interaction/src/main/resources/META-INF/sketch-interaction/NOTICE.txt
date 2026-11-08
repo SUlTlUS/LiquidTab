@@ -1,0 +1,5 @@
+LiquidGlass Sketch interaction sources, copied without changes from the operator's
+local project. Rendering and interaction origins: AndroidLiquidGlass by Kyant,
+Copyright 2025 Kyant, Apache License 2.0.
+See third_party/liquidglass-sketch-interaction/provenance.json for source identities
+and the host project's NOTICE.md for attribution and native bridge scope.

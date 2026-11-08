@@ -1,0 +1,3 @@
+-keep class com.better.heybox.** { *; }
+-dontwarn org.luckypray.**
+-dontwarn com.google.flatbuffers.**

@@ -1,0 +1,22 @@
+[
+  {
+    "source": "C:\\IDE\\Android\\liquidglass_sketch\\liquidglass\\src\\main\\java\\com\\zeaze\\tianyinwallpaper\\catalog\\utils\\InteractiveHighlight.kt",
+    "target": "third_party\\liquidglass-sketch-interaction\\src\\main\\kotlin\\com\\zeaze\\tianyinwallpaper\\catalog\\utils\\InteractiveHighlight.kt",
+    "sha256": "75bc0b25a2ac4c183f78487a3fcb35dbd662eb1563208cddbeab848776377080"
+  },
+  {
+    "source": "C:\\IDE\\Android\\liquidglass_sketch\\liquidglass\\src\\main\\java\\com\\zeaze\\tianyinwallpaper\\catalog\\utils\\DragGestureInspector.kt",
+    "target": "third_party\\liquidglass-sketch-interaction\\src\\main\\kotlin\\com\\zeaze\\tianyinwallpaper\\catalog\\utils\\DragGestureInspector.kt",
+    "sha256": "4e10f6706e4b341a1fbd06c1d1df8fe6809d81de2f1b608601ef33a912efb401"
+  },
+  {
+    "source": "C:\\IDE\\Android\\liquidglass_sketch\\liquidglass\\src\\main\\java\\com\\zeaze\\tianyinwallpaper\\catalog\\components\\LiquidGlassStyles.kt",
+    "target": "third_party\\liquidglass-sketch-interaction\\src\\main\\kotlin\\com\\zeaze\\tianyinwallpaper\\catalog\\components\\LiquidGlassStyles.kt",
+    "sha256": "d81faf4e324f69e280653c6796e3c5f3daa76c85d33c4c0f193f3cd90448e195"
+  },
+  {
+    "source": "C:\\IDE\\Android\\liquidglass_sketch\\liquidglass\\src\\main\\java\\com\\zeaze\\tianyinwallpaper\\catalog\\components\\LiquidButtonCore.kt",
+    "target": "app\\src\\main\\java\\io\\github\\offlineglass\\rendering\\OriginalSketchButtonMotion.kt",
+    "body_sha256": "41c3386d016d85030446e334845e57e8afb5daeff799b8669cf6e9396f2d09be"
+  }
+]

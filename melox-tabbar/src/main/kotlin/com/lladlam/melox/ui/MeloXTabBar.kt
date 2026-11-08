@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -23,9 +24,20 @@ import com.lladlam.melox.ui.settings.LocalMeloXFrostedGlass
 import com.lladlam.melox.ui.theme.isMeloXDarkTheme
 
 typealias MeloXTabIcon = @Composable (modifier: Modifier, color: Color, selected: Boolean) -> Unit
+typealias MeloXPanelDecoration = DrawScope.() -> Unit
 internal val LocalMeloXTabLabels = staticCompositionLocalOf<Map<AppTab, String>> { emptyMap() }
 internal val LocalMeloXTabIcons = staticCompositionLocalOf<Map<AppTab, MeloXTabIcon>> { emptyMap() }
-val MeloXOriginalTabFont = FontFamily(Font(R.font.mi_lan_pro))
+internal val LocalMeloXTabContents = staticCompositionLocalOf<Map<AppTab, MeloXTabIcon>> { emptyMap() }
+internal val LocalMeloXPanelDecoration = staticCompositionLocalOf<MeloXPanelDecoration?> { null }
+internal val LocalMeloXActionTabs = staticCompositionLocalOf<Set<AppTab>> { emptySet() }
+internal val LocalMeloXAccent = staticCompositionLocalOf<Color?> { null }
+internal val LocalMeloXApplyInsets = staticCompositionLocalOf { true }
+internal val LocalMeloXShowLabels = staticCompositionLocalOf { true }
+@Composable
+internal fun meloXAccentColor(): Color = LocalMeloXAccent.current ?: MeloXSystemColors.Red
+// Avoid rooting the bundled font in the file initializer when hosts supply their own family.
+val MeloXOriginalTabFont: FontFamily
+    get() = FontFamily(Font(R.font.mi_lan_pro))
 val MeloXDefaultTabs = listOf(AppTab.Home, AppTab.Explore, AppTab.Library, AppTab.Settings)
 
 internal fun validateMeloXTabs(tabs: List<AppTab>, selected: AppTab) {
@@ -56,6 +68,14 @@ fun MeloXTabBar(
     fontFamily: FontFamily = MeloXOriginalTabFont,
     hasMedia: Boolean = false,
     showSearch: Boolean = true,
+    animateSearchVisibility: Boolean = false,
+    highlights: MeloXHighlights? = null,
+    accentColor: Color? = null,
+    applySystemInsets: Boolean = true,
+    showLabels: Boolean = true,
+    tabContents: Map<AppTab, MeloXTabIcon> = emptyMap(),
+    panelDecoration: MeloXPanelDecoration? = null,
+    actionTabs: Set<AppTab> = emptySet(),
     miniPlayer: @Composable (compactProgress: Float) -> Unit = {},
 ) {
     validateMeloXTabs(tabs, selectedTab)
@@ -69,10 +89,17 @@ fun MeloXTabBar(
     } else if (systemDark) 1f else 0f
     CompositionLocalProvider(
         LocalMeloXBackdrop provides backdrop,
+        LocalMeloXHighlights provides highlights,
         LocalBottomBarTone provides tone,
         LocalMeloXFrostedGlass provides frostedGlass,
         LocalMeloXTabLabels provides labels,
         LocalMeloXTabIcons provides icons,
+        LocalMeloXTabContents provides tabContents,
+        LocalMeloXPanelDecoration provides panelDecoration,
+        LocalMeloXActionTabs provides actionTabs,
+        LocalMeloXAccent provides accentColor,
+        LocalMeloXApplyInsets provides applySystemInsets,
+        LocalMeloXShowLabels provides showLabels,
     ) {
         MaterialTheme(typography = MaterialTheme.typography.copy(
             // Original MeloXTypography.body; do not inherit M3's 0.5sp letter spacing.
@@ -84,7 +111,7 @@ fun MeloXTabBar(
                     selectedTab = selectedTab, onSelect = onTabSelected,
                     hasMedia = hasMedia, minimized = minimized,
                     visibleRootTabs = tabs, modifier = measuredModifier, miniPlayer = miniPlayer,
-                    showSearch = showSearch,
+                    showSearch = showSearch, animateSearchVisibility = animateSearchVisibility,
                 )
             }
         }
@@ -106,6 +133,14 @@ fun MeloXTabBarScaffold(
     fontFamily: FontFamily = MeloXOriginalTabFont,
     hasMedia: Boolean = false,
     showSearch: Boolean = true,
+    animateSearchVisibility: Boolean = false,
+    highlights: MeloXHighlights? = null,
+    accentColor: Color? = null,
+    applySystemInsets: Boolean = true,
+    showLabels: Boolean = true,
+    tabContents: Map<AppTab, MeloXTabIcon> = emptyMap(),
+    panelDecoration: MeloXPanelDecoration? = null,
+    actionTabs: Set<AppTab> = emptySet(),
     miniPlayer: @Composable (compactProgress: Float) -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -118,7 +153,10 @@ fun MeloXTabBarScaffold(
             minimized = minimized, frostedGlass = frostedGlass, automaticTone = automaticTone,
             labels = labels, icons = icons, fontFamily = fontFamily,
             hasMedia = hasMedia, miniPlayer = miniPlayer,
-            showSearch = showSearch,
+            showSearch = showSearch, animateSearchVisibility = animateSearchVisibility,
+            highlights = highlights,
+            accentColor = accentColor, applySystemInsets = applySystemInsets, showLabels = showLabels,
+            tabContents = tabContents, panelDecoration = panelDecoration, actionTabs = actionTabs,
         )
     }
 }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidTab · 米游社</string>
+    <string name="xposed_description">LiquidTab：米游社独立液态玻璃底栏模块。</string>
+    <array name="xposedscope">
+        <item>com.mihoyo.hyperion</item>
+    </array>
+</resources>

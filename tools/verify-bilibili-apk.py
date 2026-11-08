@@ -12,74 +12,17 @@ parser.add_argument("apk")
 parser.add_argument("--aapt2", required=True)
 args = parser.parse_args()
 
-expected = {
-    "Lcom/google/android/material/tabs/TabLayout;": {
-        "getTabMode", "getTabGravity", "getTabSelectedIndicator", "getTabIndicatorGravity",
-        "isTabIndicatorFullWidth", "setTabMode", "setTabGravity", "setSelectedTabIndicator",
-        "setSelectedTabIndicatorGravity", "setSelectedTabIndicatorHeight", "setTabIndicatorFullWidth",
-    },
-    "Lcom/bilibili/ship/theseus/united/widget/UnitedTabLayout;": set(),
-    "Lcom/bilibili/ship/theseus/united/widget/UnitedViewPager;": set(),
-    "Lcom/bilibili/video/story/StoryVideoActivity;": set(),
-    "Landroidx/constraintlayout/widget/ConstraintLayout$LayoutParams;": set(),
-    "Lkntr/common/comment/entry/CommentSectionComposeFragment;": {"onCreateView"},
-    "Lkntr/common/comment/page/ui/b0;": {"a"},
-    "Lkntr/common/comment/page/ui/CommentPageKt;": {"a"},
-    "Lkntr/common/comment/page/ui/R0;": {"a"},
-    "Lkntr/common/comment/page/viewmodel/b;": set(),
-    "Landroidx/compose/runtime/Composer;": {"getCompoundKeyHash"},
-    "Landroidx/compose/runtime/ComposablesKt;": {"getCurrentCompositeKeyHashCode"},
-    "Landroidx/compose/runtime/internal/ComposableLambdaKt;": {"rememberComposableLambda"},
-    "Landroidx/compose/ui/layout/MeasureScope;": {"layout"},
-    "Landroidx/compose/ui/layout/Measurable;": {"measure-BRTryo0"},
-    "Landroidx/compose/ui/layout/Placeable$PlacementScope;": {"placeRelative"},
-    "Landroidx/compose/ui/unit/ConstraintsKt;": {"Constraints"},
-    "Landroidx/compose/ui/ComposedModifierKt;": {"materializeModifier"},
-    "Landroidx/compose/material3/DividerKt;": {"HorizontalDivider-9IZ8Weo"},
-    "Landroidx/compose/material3/IconKt;": {"Icon-ww6aTOc"},
-    "Landroidx/compose/foundation/BackgroundKt;": {"background-bw27NRU"},
-    "Landroidx/compose/foundation/shape/RoundedCornerShape;": set(),
-    "Lcom/bilibili/ship/theseus/detail/UnitedBizDetailsActivity;": set(),
-    "Lcom/bilibili/ship/theseus/playlist/UnitedPlaylistActivity;": set(),
-    "Ldl/c;": {"c"},
-    "Lcom/bilibili/app/comment3/ui/view/CommentMainLayer;": {"q"},
-    "Lcom/bilibili/app/comment3/ui/view/CommentDetailLayer;": {"p"},
-    "Lcom/bilibili/app/comm/opus/lightpublish/input/LightPublishEdit;": {"<init>"},
-    "Ltv/danmaku/bili/MainActivityV2;": {"onCreate"},
-    "Ltv/danmaku/bili/ui/main2/basic/BaseMainFrameFragment;": {"fg", "onViewCreated"},
-    "Ltv/danmaku/bili/home/widget/top/HomeAppBarLayout;": {"setExpanded"},
-    "Ltv/danmaku/bili/ui/main2/widget/HomeAppBarLayout;": {"setExpanded"},
-    "Ltv/danmaku/bili/widget/PinnedBottomScrollingBehavior;": {"onLayoutChild", "onMeasureChild", "onDependentViewChanged"},
-    "Lcom/bilibili/lib/homepage/widget/HomePageTabContainer;": {"drawChild"},
-    "Landroidx/compose/foundation/p;": {"e"},
-    "LV0/P;": {"drawContent", "getSize-NH-jbRc", "getDrawContext"},
-    "Landroidx/compose/ui/platform/AndroidComposeView;": {"onMeasure", "v", "w", "B", "getRoot"},
-    "Landroidx/compose/ui/node/LayoutNode;": {"v"},
-    "Landroidx/compose/ui/unit/Constraints;": {"getMaxWidth-impl", "getMaxHeight-impl"},
-    "Landroidx/compose/foundation/layout/PaddingValues;": {"calculateTopPadding-D9Ej5fM"},
-    "Landroidx/compose/foundation/lazy/C;": {"a"},
-    "Landroidx/compose/foundation/lazy/grid/F;": {"a"},
-    "Lcom/bilibili/bplus/following/home/ui/FollowingHomeFragment;": {"onCreateView"},
-    "Lcom/bilibili/bplus/following/home/ui/exhibition/ExhibitionFragment;": {"onCreateView"},
-    "Lcom/bilibili/bplus/followinglist/home/FollowingListCmpRootFragment;": {"onCreateView", "onDestroy"},
-    "Lkntr/app/following/followinglist/ui/FollowingListPageKt;": {"e"},
-    "Lkntr/app/following/followinglist/ui/x;": {"invoke"},
-    "Landroidx/compose/foundation/layout/ColumnKt;": {"columnMeasurePolicy"},
-    "Landroidx/compose/foundation/layout/BoxKt;": {"maybeCachedBoxMeasurePolicy"},
-    "Landroidx/compose/foundation/layout/BoxWithConstraintsKt;": {"BoxWithConstraints"},
-    "Landroidx/compose/ui/draw/DrawModifierKt;": {"drawWithContent"},
-    "Landroidx/compose/ui/ZIndexModifierKt;": {"zIndex"},
-    "Landroidx/compose/ui/platform/AndroidCompositionLocals_androidKt;": {"getLocalView"},
-    "Landroidx/compose/ui/graphics/painter/Painter;": {"draw-x_KDEd0"},
-    "Landroidx/compose/ui/graphics/drawscope/DrawContext;": {"getCanvas"},
-    "Landroidx/compose/ui/graphics/a;": set(),
-}
+badging = subprocess.check_output([args.aapt2, "dump", "badging", args.apk], encoding="utf-8")
+package_name = re.search(r"package: name='([^']+)'", badging)
+assert package_name and package_name[1] == "tv.danmaku.bili", "Not a Bilibili APK"
+version_name = re.search(r"versionName='([^']*)'", badging)
+
 found = {}
 found_fields = {}
 field_types = {}
 signatures = {}
 
-def inventory(data):
+def inventory(data, wanted):
     u32 = lambda offset: struct.unpack_from("<I", data, offset)[0]
     string_offset, type_offset = u32(60), u32(68)
     method_offset = u32(92)
@@ -103,7 +46,7 @@ def inventory(data):
     for index in range(u32(96)):
         offset = u32(100) + 32 * index
         name = string(u32(type_offset + 4 * u32(offset)))
-        if name not in expected:
+        if name not in wanted:
             continue
         position = u32(offset + 24)
         counts = []
@@ -149,28 +92,120 @@ def inventory(data):
 with zipfile.ZipFile(args.apk) as package:
     for member in package.namelist():
         if re.fullmatch(r"classes\d*\.dex", member):
-            inventory(package.read(member))
+            inventory(package.read(member), {"Landroidx/compose/foundation/o;", "Landroidx/compose/foundation/p;"})
+
+# Select a known DEX shape by actual method signatures, independently of version metadata.
+modern_contract = (("LV0/T;",), "V") in signatures.get(("Landroidx/compose/foundation/o;", "j"), set())
+legacy_contract = (("LV0/P;",), "V") in signatures.get(("Landroidx/compose/foundation/p;", "e"), set())
+assert modern_contract or legacy_contract, "No known Compose background draw signature found"
+updated = modern_contract
+input_host = "Lkntr/common/comment/page/ui/S0;" if updated else "Lkntr/common/comment/page/ui/R0;"
+native_host = "Lhl/c;" if updated else "Ldl/c;"
+background_node = "Landroidx/compose/foundation/o;" if updated else "Landroidx/compose/foundation/p;"
+draw_scope = "LV0/T;" if updated else "LV0/P;"
+lazy_policies = ("Landroidx/compose/foundation/lazy/z;", "Landroidx/compose/foundation/lazy/grid/G;") if updated else (
+    "Landroidx/compose/foundation/lazy/C;", "Landroidx/compose/foundation/lazy/grid/F;")
+main_getter, detail_getter = ("r", "q") if updated else ("q", "p")
+dynamic_content = "Lkntr/app/following/followinglist/ui/D;" if updated else "Lkntr/app/following/followinglist/ui/x;"
+
+expected = {
+    "Lcom/bilibili/lib/homepage/widget/TabHost;": {
+        "onAttachedToWindow", "setTabs", "setCurrentItem", "getCurrentItem", "getItemCount",
+    },
+    "Lcom/google/android/material/tabs/TabLayout;": {
+        "getTabMode", "getTabGravity", "getTabSelectedIndicator", "getTabIndicatorGravity",
+        "isTabIndicatorFullWidth", "setTabMode", "setTabGravity", "setSelectedTabIndicator",
+        "setSelectedTabIndicatorGravity", "setSelectedTabIndicatorHeight", "setTabIndicatorFullWidth",
+    },
+    "Lcom/bilibili/ship/theseus/united/widget/UnitedTabLayout;": set(),
+    "Lcom/bilibili/ship/theseus/united/widget/UnitedViewPager;": set(),
+    "Lcom/bilibili/video/story/StoryVideoActivity;": set(),
+    "Landroidx/constraintlayout/widget/ConstraintLayout$LayoutParams;": set(),
+    "Lkntr/common/comment/entry/CommentSectionComposeFragment;": {"onCreateView"},
+    "Lkntr/common/comment/page/ui/b0;": {"a"},
+    "Lkntr/common/comment/page/ui/CommentPageKt;": {"a"},
+    input_host: {"a"},
+    "Lkntr/common/comment/page/viewmodel/b;": set(),
+    "Landroidx/compose/runtime/Composer;": {"getCompoundKeyHash"},
+    "Landroidx/compose/runtime/ComposablesKt;": {"getCurrentCompositeKeyHashCode"},
+    "Landroidx/compose/runtime/internal/ComposableLambdaKt;": {"rememberComposableLambda"},
+    "Landroidx/compose/ui/layout/MeasureScope;": {"layout"},
+    "Landroidx/compose/ui/layout/Measurable;": {"measure-BRTryo0"},
+    "Landroidx/compose/ui/layout/Placeable$PlacementScope;": {"placeRelative"},
+    "Landroidx/compose/ui/unit/ConstraintsKt;": {"Constraints"},
+    "Landroidx/compose/ui/ComposedModifierKt;": {"materializeModifier"},
+    "Landroidx/compose/material3/DividerKt;": {"HorizontalDivider-9IZ8Weo"},
+    "Landroidx/compose/material3/IconKt;": {"Icon-ww6aTOc"},
+    "Landroidx/compose/foundation/BackgroundKt;": {"background-bw27NRU"},
+    "Landroidx/compose/foundation/shape/RoundedCornerShape;": set(),
+    "Lcom/bilibili/ship/theseus/detail/UnitedBizDetailsActivity;": set(),
+    "Lcom/bilibili/ship/theseus/playlist/UnitedPlaylistActivity;": set(),
+    native_host: {"c"},
+    "Lcom/bilibili/app/comment3/ui/view/CommentMainLayer;": {main_getter},
+    "Lcom/bilibili/app/comment3/ui/view/CommentDetailLayer;": {detail_getter},
+    "Lcom/bilibili/app/comm/opus/lightpublish/input/LightPublishEdit;": {"<init>"},
+    "Ltv/danmaku/bili/MainActivityV2;": {"onCreate"},
+    "Ltv/danmaku/bili/ui/main2/basic/BaseMainFrameFragment;": {"fg", "onViewCreated"},
+    "Ltv/danmaku/bili/home/widget/top/HomeAppBarLayout;": {"setExpanded"},
+    "Ltv/danmaku/bili/ui/main2/widget/HomeAppBarLayout;": {"setExpanded"},
+    "Ltv/danmaku/bili/widget/PinnedBottomScrollingBehavior;": {"onLayoutChild", "onMeasureChild", "onDependentViewChanged"},
+    "Lcom/bilibili/lib/homepage/widget/HomePageTabContainer;": {"drawChild"},
+    background_node: {"j" if updated else "e"},
+    draw_scope: {"drawContent", "getSize-NH-jbRc", "getDrawContext"},
+    "Landroidx/compose/ui/platform/AndroidComposeView;": {"onMeasure", "v", "w", "B", "getRoot"},
+    "Landroidx/compose/ui/node/LayoutNode;": {"v"},
+    "Landroidx/compose/ui/unit/Constraints;": {"getMaxWidth-impl", "getMaxHeight-impl"},
+    "Landroidx/compose/foundation/layout/PaddingValues;": {"calculateTopPadding-D9Ej5fM"},
+    lazy_policies[0]: {"a"},
+    lazy_policies[1]: {"a"},
+    "Lcom/bilibili/bplus/following/home/ui/FollowingHomeFragment;": {"onCreateView"},
+    "Lcom/bilibili/bplus/following/home/ui/exhibition/ExhibitionFragment;": {"onCreateView"},
+    "Lcom/bilibili/bplus/followinglist/home/FollowingListCmpRootFragment;": {"onCreateView", "onDestroy"},
+    "Lkntr/app/following/followinglist/ui/FollowingListPageKt;": {"e"},
+    dynamic_content: {"invoke"},
+    "Landroidx/compose/foundation/layout/ColumnKt;": {"columnMeasurePolicy"},
+    "Landroidx/compose/foundation/layout/BoxKt;": {"maybeCachedBoxMeasurePolicy"},
+    "Landroidx/compose/foundation/layout/BoxWithConstraintsKt;": {"BoxWithConstraints"},
+    "Landroidx/compose/ui/draw/DrawModifierKt;": {"drawWithContent"},
+    "Landroidx/compose/ui/ZIndexModifierKt;": {"zIndex"},
+    "Landroidx/compose/ui/platform/AndroidCompositionLocals_androidKt;": {"getLocalView"},
+    "Landroidx/compose/ui/graphics/painter/Painter;": {"draw-x_KDEd0"},
+    "Landroidx/compose/ui/graphics/drawscope/DrawContext;": {"getCanvas"},
+    "Landroidx/compose/ui/graphics/a;": set(),
+}
+
+with zipfile.ZipFile(args.apk) as package:
+    for member in package.namelist():
+        if re.fullmatch(r"classes\d*\.dex", member):
+            inventory(package.read(member), expected)
 
 missing = {name: sorted(methods - found.get(name, set())) for name, methods in expected.items()
            if name not in found or not methods.issubset(found[name])}
-badging = subprocess.check_output([args.aapt2, "dump", "badging", args.apk], encoding="utf-8")
-assert "name='tv.danmaku.bili' versionCode='9161100' versionName='9.16.1'" in badging, "APK version contract changed"
 assert not missing, f"Raw DEX contract changed: {missing}"
+assert (("I",), "V") in signatures["Lcom/bilibili/lib/homepage/widget/TabHost;", "setCurrentItem"]
+assert ((), "I") in signatures["Lcom/bilibili/lib/homepage/widget/TabHost;", "getCurrentItem"]
+assert ((draw_scope,), "V") in signatures[background_node, "j" if updated else "e"]
+assert (("Ljava/lang/Object;", "Ljava/lang/Object;"), "Ljava/lang/Object;") in signatures[dynamic_content, "invoke"]
+params, result = next(iter(signatures["Lkntr/common/comment/page/ui/CommentPageKt;", "a"]))
+assert len(params) == 16 and params[12] == "Landroidx/compose/runtime/Composer;" and result == "V"
+params, result = next(iter(signatures["Lkntr/common/comment/page/ui/b0;", "a"]))
+assert len(params) == 10 and params[4] == "Landroidx/compose/ui/Modifier;" and params[8] == "Landroidx/compose/runtime/Composer;" and result == "V"
 assert (("I", "I", "Ljava/util/Map;", "Lkotlin/jvm/functions/Function1;"),
         "Landroidx/compose/ui/layout/MeasureResult;") in signatures["Landroidx/compose/ui/layout/MeasureScope;", "layout"]
 assert (("Landroidx/compose/ui/layout/Placeable;", "I", "I", "F"), "V") in signatures[
     "Landroidx/compose/ui/layout/Placeable$PlacementScope;", "placeRelative"]
 assert (("I", "I", "I", "I"), "J") in signatures["Landroidx/compose/ui/unit/ConstraintsKt;", "Constraints"]
-assert field_types["Lkntr/common/comment/page/viewmodel/b;"]["j"] == "Lkntr/common/comment/page/store/PageStore;"
-assert (("Lkntr/common/comment/page/store/PageStore;", "Lqf1/g;",
+assert field_types["Lkntr/common/comment/page/viewmodel/b;"]["i" if updated else "j"] == "Lkntr/common/comment/page/store/PageStore;"
+assert (("Lkntr/common/comment/page/store/PageStore;", "LCj1/g;" if updated else "Lqf1/g;",
          "Lkntr/common/comment/page/service/c;", "Landroidx/compose/ui/Modifier;",
          "Landroidx/compose/foundation/layout/WindowInsets;", "Landroidx/compose/runtime/Composer;", "I"), "V") in signatures[
-    "Lkntr/common/comment/page/ui/R0;", "a"]
+    input_host, "a"]
 assert {"bottomToTop", "bottomToBottom", "topToBottom", "topToTop", "horizontalBias"}.issubset(
     found_fields["Landroidx/constraintlayout/widget/ConstraintLayout$LayoutParams;"])
-assert "c" in found_fields["Ltv/danmaku/bili/widget/PinnedBottomScrollingBehavior;"], "Missing native cached bottom-inset field"
+inset_fields = field_types["Ltv/danmaku/bili/widget/PinnedBottomScrollingBehavior;"]
+assert [name for name, kind in inset_fields.items() if kind == "I"] == ["b" if updated else "c"], "Native cached bottom-inset contract changed"
 assert "tabIndicatorHeight" in found_fields["Lcom/google/android/material/tabs/TabLayout;"]
-for policy in ("Landroidx/compose/foundation/lazy/C;", "Landroidx/compose/foundation/lazy/grid/F;"):
+for policy in lazy_policies:
     assert field_types[policy]["b"] == "Z"
     assert field_types[policy]["c"] == "Landroidx/compose/foundation/layout/PaddingValues;"
     assert len(signatures[policy, "a"]) == 1
@@ -189,44 +224,41 @@ params, result = next(iter(signatures["Lkntr/app/following/followinglist/ui/Foll
 assert len(params) == 8 and params[6] == "Landroidx/compose/runtime/Composer;" and result == "V"
 assert "Landroid/graphics/Canvas;" in field_types["Landroidx/compose/ui/graphics/a;"].values()
 resources = subprocess.check_output([args.aapt2, "dump", "resources", args.apk], encoding="utf-8")
-for resource_id, resource_name in {
-    "7f090a66": "id/content_container", "7f092ffe": "id/tabs",
-    "7f090f4d": "id/danmaku_input_parent", "7f0923f2": "id/pager",
-    "7f094553": "id/tabs_back_board", "7f0940cb": "id/shadow_dig",
-    "7f094557": "id/tabs_gradient_shadow",
-}.items():
-    assert f"resource 0x{resource_id} {resource_name}" in resources, resource_name
+resource_ids = {name: "@" + value for value, name in re.findall(r"resource (0x[0-9a-f]+) (\S+)", resources)}
+for resource_name in (
+    "id/content_container", "id/tabs", "id/danmaku_input_parent", "id/pager",
+    "id/tabs_back_board", "id/shadow_dig", "id/tabs_gradient_shadow",
+):
+    assert resource_name in resource_ids, resource_name
 playback_layout = re.search(r"layout/theseus_united_video_details\s+\(\) \(file\) (\S+)", resources)
 assert playback_layout, "Missing native playback layout"
 playback_tree = subprocess.check_output([args.aapt2, "dump", "xmltree", args.apk,
                                        "--file", playback_layout[1]], encoding="utf-8")
 assert "E: com.bilibili.ship.theseus.united.widget.UnitedTabLayout" in playback_tree
 assert "E: com.bilibili.ship.theseus.united.widget.UnitedViewPager" in playback_tree
-assert "layout_constraintTop_toBottomOf(0x7f040464)=@0x7f092ffe" in playback_tree
-assert (("Landroid/view/ViewGroup;",), "V") in signatures["Ldl/c;", "c"]
-assert ((), "Ldl/c;") in signatures["Lcom/bilibili/app/comment3/ui/view/CommentMainLayer;", "q"]
-assert ((), "Ldl/c;") in signatures["Lcom/bilibili/app/comment3/ui/view/CommentDetailLayer;", "p"]
-for resource_id, resource_name in {
-    "7f0c05f9": "layout/bili_app_layout_comment2_fake_input_bar",
-    "7f0c10c9": "layout/cmt3_input_fake_bar",
-    "7f0915dd": "id/fake_input_layout",
-    "7f091d1f": "id/input",
-}.items():
-    assert f"resource 0x{resource_id} {resource_name}" in resources, f"Comment input resource changed: {resource_name}"
+assert re.search(r"layout_constraintTop_toBottomOf.*=" + resource_ids["id/tabs"], playback_tree)
+assert (("Landroid/view/ViewGroup;",), "V") in signatures[native_host, "c"]
+assert ((), native_host) in signatures["Lcom/bilibili/app/comment3/ui/view/CommentMainLayer;", main_getter]
+assert ((), native_host) in signatures["Lcom/bilibili/app/comment3/ui/view/CommentDetailLayer;", detail_getter]
+for resource_name in (
+    "layout/bili_app_layout_comment2_fake_input_bar", "layout/cmt3_input_fake_bar",
+    "id/fake_input_layout", "id/input", "id/emotion",
+):
+    assert resource_name in resource_ids, f"Comment input resource changed: {resource_name}"
 for layout in ("bili_app_layout_comment2_fake_input_bar", "cmt3_input_fake_bar"):
     match_input = re.search(r"layout/" + layout + r"\s+\(\) \(file\) (\S+)", resources)
     assert match_input, f"Missing collapsed comment layout: {layout}"
     input_tree = subprocess.check_output([args.aapt2, "dump", "xmltree", args.apk,
                                          "--file", match_input[1]], encoding="utf-8")
     assert "com.bilibili.app.comm.opus.lightpublish.input.LightPublishEdit" in input_tree
-    assert "@0x7f0915dd" in input_tree and "@0x7f091d1f" in input_tree
+    assert resource_ids["id/fake_input_layout"] in input_tree and resource_ids["id/input"] in input_tree
 for layout in ("cmt3_main_list_layer", "cmt3_comment_container_with_title"):
     floating_layout = re.search(r"layout/" + layout + r"\s+\(\) \(file\) (\S+)", resources)
     assert floating_layout, f"Missing comment host layout: {layout}"
     floating_tree = subprocess.check_output([args.aapt2, "dump", "xmltree", args.apk,
                                             "--file", floating_layout[1]], encoding="utf-8")
-    assert "@0x7f060029" in floating_tree, "Native comment page fill changed"
-    assert "@0x7f090b72" in floating_tree, "Missing native collapsed-bar container"
+    assert resource_ids["color/Bg1"] in floating_tree, "Native comment page fill changed"
+    assert resource_ids["id/cmt3_fake_input_bar_container"] in floating_tree, "Missing native collapsed-bar container"
     assert "layout_constraintBottom_toTopOf" in floating_tree or "layout_above" in floating_tree
 for name in ("top_bar_collapsible", "top_bar_fixed", "content", "main_top_layout", "app_bar"):
     assert re.search(r"\bid/" + name + r"\s", resources), f"Missing native resource {name}"
@@ -261,11 +293,19 @@ reply = re.search(r"layout/cmt3_comment_container_with_title\s+\(\) \(file\) (\S
 assert reply, "Missing native reply container"
 reply_tree = subprocess.check_output([args.aapt2, "dump", "xmltree", args.apk, "--file", reply[1]], encoding="utf-8")
 assert "E: com.bilibili.magicasakura.widgets.TintRelativeLayout" in reply_tree
-assert re.search(r"layout_above.*=@0x7f090b72", reply_tree), "Reply list no longer anchors above input"
-assert re.search(r"layout_below.*=@0x7f090b73", reply_tree), "Reply title constraint changed"
+assert re.search(r"layout_above.*=" + resource_ids["id/cmt3_fake_input_bar_container"], reply_tree), "Reply list no longer anchors above input"
+assert re.search(r"layout_below.*=" + resource_ids["id/cmt3_page_title_container"], reply_tree), "Reply title constraint changed"
 assert "layout_alignParentBottom" in reply_tree
+scroll_layout = re.search(r"layout/theseus_intro_scroll_button\s+\(\) \(file\) (\S+)", resources)
+assert scroll_layout, "Missing native playback scroll button"
+scroll_tree = subprocess.check_output([args.aapt2, "dump", "xmltree", args.apk,
+                                     "--file", scroll_layout[1]], encoding="utf-8")
+for name in ("button", "icon", "text"):
+    assert resource_ids[f"id/{name}"] in scroll_tree, f"Missing native scroll button part: {name}"
 with open(args.apk, "rb") as stream:
     digest = hashlib.file_digest(stream, "sha256").hexdigest()
-print(json.dumps({"result": "PASS", "package": "tv.danmaku.bili", "version": "9.16.1",
+print(json.dumps({"result": "PASS", "package": "tv.danmaku.bili", "version": version_name[1] if version_name else None,
                   "sha256": digest, "raw_dex_classes": len(found), "native_home_layout": match[1],
+                  "cached_bottom_inset_field": "b" if updated else "c",
+                  "background_draw": background_node + (".j" if updated else ".e"),
                   "runtime_verification": "not performed"}, indent=2))
