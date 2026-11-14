@@ -352,11 +352,13 @@ object LocalSettings {
         topGlass = TopGlassConfig.read(
             { k, d -> p.getInt(prefix + k, d) }),
         pageHooks = PageHookConfig.read({ k, d -> p.getBoolean(prefix + k, d) }, defaults.pageHooks),
+        searchBlur = SearchBlurConfig.read({ k, d -> p.getInt(prefix + k, d) }, defaults.searchBlur),
     ).normalized()
 
     private fun SharedPreferences.Editor.writeConfig(prefix: String, value: GlassConfig) {
         value.topGlass.write { k, v -> putInt(prefix + k, v) }
         value.pageHooks.write { k, v -> putBoolean(prefix + k, v) }
+        value.searchBlur.write { k, v -> putInt(prefix + k, v) }
         if (prefix == GLOBAL) putBoolean(prefix + ConfigContract.KEY_CLASSIC_NAVIGATION, value.classicNavigation)
         putInt(prefix + ConfigContract.KEY_THEME_MODE, value.themeMode)
         putFloat(prefix + ConfigContract.KEY_TAB_WIDTH, value.tabWidth)

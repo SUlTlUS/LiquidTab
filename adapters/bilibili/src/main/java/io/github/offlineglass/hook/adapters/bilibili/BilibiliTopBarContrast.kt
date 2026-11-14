@@ -11,6 +11,7 @@ import java.util.WeakHashMap
 /** Draw-time text correction also covers native Compose paragraphs, without changing models. */
 internal object BilibiliTopBarContrast {
     private val rows = WeakHashMap<View, Boolean>()
+    private val homeComposeRows = WeakHashMap<View, Unit>()
     private val scopes = ThreadLocal<ArrayDeque<Boolean>>()
     private val entered = ThreadLocal<ArrayDeque<View>>()
     private val manualDensity = ThreadLocal<Float>()
@@ -19,13 +20,17 @@ internal object BilibiliTopBarContrast {
     fun darkScope(): Boolean? = scopes.get()?.lastOrNull()
     fun density(): Float? = entered.get()?.lastOrNull()?.resources?.displayMetrics?.density ?: manualDensity.get()
 
-    fun register(view: View, dark: Boolean) {
-        val changed = rows.put(view, dark) != dark
+    fun register(view: View, dark: Boolean, homeCompose: Boolean = false) {
+        val scopeChanged = if (homeCompose) homeComposeRows.put(view, Unit) == null
+            else homeComposeRows.remove(view) != null
+        val changed = rows.put(view, dark) != dark || scopeChanged
         if (!changed) return
+        if (homeCompose || scopeChanged) BilibiliHomeKeywordContrast.update(view, dark.takeIf { homeCompose })
         invalidateTree(view)
     }
 
     fun remove(view: View) {
+        if (homeComposeRows.remove(view) != null) BilibiliHomeKeywordContrast.update(view, null)
         if (rows.remove(view) != null) invalidateTree(view)
     }
 
@@ -68,6 +73,8 @@ internal object BilibiliTopBarContrast {
         installed = true
         runCatching { BilibiliTopBarIconContrast.install(loader) }
             .onFailure { XposedBridge.log("[LiquidTab][TopBar] icon contrast unavailable: $it") }
+        installHomeComposeScope(loader)
+        BilibiliHomeKeywordContrast.install(loader)
         val saved = WeakHashMap<XC_MethodHook.MethodHookParam, Pair<Paint, Int>>()
         val hook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -99,5 +106,37 @@ internal object BilibiliTopBarContrast {
                 XposedBridge.hookAllMethods(type, name, hook)
             }
         }
+    }
+
+    private fun installHomeComposeScope(loader: ClassLoader) {
+        runCatching {
+            val owner = Class.forName("androidx.compose.ui.platform.AndroidComposeView", false, loader)
+            val entries = WeakHashMap<XC_MethodHook.MethodHookParam, View>()
+            // Newer Compose builds inherit dispatchDraw from ViewGroup; the
+            // shared dispatch hook then covers the Compose row already, so no
+            // extra hook is needed. Only a declared override below ViewGroup
+            // would escape that hook and require this dedicated one.
+            val declaring = generateSequence(owner as Class<*>) { it.superclass }
+                .takeWhile { it != ViewGroup::class.java }
+                .firstOrNull { type ->
+                    runCatching { type.getDeclaredMethod("dispatchDraw", Canvas::class.java) }.isSuccess
+                } ?: return
+            val draw = declaring.getDeclaredMethod("dispatchDraw", Canvas::class.java)
+            XposedBridge.hookMethod(draw, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val view = param.thisObject as? View ?: return
+                    // Compose can record dirty owned layers inside this draw
+                    // before entering the framework ViewGroup dispatch hook.
+                    val row = generateSequence(view.parent as? View) { it.parent as? View }
+                        .firstOrNull { homeComposeRows.containsKey(it) } ?: return
+                    begin(row)
+                    entries[param] = row
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    entries.remove(param)?.let(::end)
+                }
+            })
+        }.onFailure { XposedBridge.log("[LiquidTab][TopBar] home Compose palette unavailable: $it") }
     }
 }

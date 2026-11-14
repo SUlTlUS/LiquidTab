@@ -11,6 +11,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
+import android.graphics.Rect
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -18,9 +20,11 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import de.robv.android.xposed.XposedBridge
 import java.lang.reflect.Method
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /** View bridge adapted from liquidglass_sketch's ColorOs17ProgressiveBlur.
  * Preserves its ROM/SDK/settings gates and Settings' 30 -> 0 / speed 3 API.
@@ -40,12 +44,16 @@ internal class ProgressiveBackdropBlur(
     private var failed = false
     private var observing = false
     private var native = false
+    private var strength = 1f
     private var dark = false
     private var effectKey: Boolean? = null
     private var source: View? = null
     private var decision = ""
     private val main = Handler(Looper.getMainLooper())
     private val node = RenderNode("LiquidTabProgressiveFallback")
+    private val renderNodeField = runCatching {
+        View::class.java.getDeclaredField("mRenderNode").apply { isAccessible = true }
+    }.getOrNull()
     private var sampledNode: RenderNode? = null
     private var sampleKey: SampleKey? = null
     private var backdropKey: RetainedBackdropKey? = null
@@ -58,9 +66,16 @@ internal class ProgressiveBackdropBlur(
     private var fallbackBlurRadius = Float.NaN
     private val sourcePosition = IntArray(2)
     private val position = IntArray(2)
+    private val childPosition = IntArray(2)
+    private val sampleRootPosition = IntArray(2)
+    private val visibleRect = Rect()
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     var skin: View? = null
         set(value) { if (field !== value || value?.isDirty == true) { field = value; invalidate() } }
+    var skinArtwork: android.graphics.Bitmap? = null
+        set(value) { if (field !== value) { field = value; invalidate() } }
+    private val skinArtworkPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val skinArtworkBounds = android.graphics.RectF()
     var skinWindowOrigin: Point? = null
         set(value) { if (field != value) { field = value; invalidate() } }
     private var displayedSkinAlpha = 96f
@@ -75,13 +90,107 @@ internal class ProgressiveBackdropBlur(
             if (field == next) return
             field = next
             skinAnimator.cancel()
-            if (skin == null || !isAttachedToWindow) displayedSkinAlpha = next.toFloat()
+            if ((skin == null && skinArtwork == null) || !isAttachedToWindow) displayedSkinAlpha = next.toFloat()
             else { skinAnimator.setFloatValues(displayedSkinAlpha, next.toFloat()); skinAnimator.start() }
             invalidate()
         }
-    private val renderNodeField = runCatching {
-        View::class.java.getDeclaredField("mRenderNode").apply { isAccessible = true }
-    }.getOrNull()
+    /**
+     * Confine the themed skin to the progressive band. Without this the skin is
+     * painted across the whole view, which on a header-mounted blur covers the
+     * native controls and glass sitting above the fade band.
+     */
+    var clipSkinToViewport = false
+    /**
+     * Search pages draw full-viewport container backgrounds behind their tabs.
+     * Replaying those parent nodes together with every child creates an opaque
+     * second background layer over the page. Sample the leaf ink instead and
+     * leave the native page background in its original layer.
+     */
+    var sampleVisibleContentOnly = false
+        set(value) {
+            if (field == value) return
+            field = value
+            backdropKey = null
+            sampleKey = null
+            invalidate()
+        }
+    /** Never re-record native chrome as a blurred ghost when a source pager
+     * temporarily includes its toolbar or tab strip during a page transition. */
+    var excludedSampleRoots: Set<View> = emptySet()
+        set(value) {
+            if (field == value) return
+            field = value
+            backdropKey = null
+            sampleKey = null
+            invalidate()
+        }
+    /** Shift the sampled content, not the app's actual layout or touch targets. */
+    var sampleContentOffsetY = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            backdropKey = null
+            sampleKey = null
+            invalidate()
+        }
+    /**
+     * The ROM-native gradient effect composites outside the display list and
+     * installs an opaque gradient background on this view. On a page whose
+     * band is mostly a flat colour that reads as a solid plate, so a caller
+     * can opt out and use drawFallback()'s own content composite instead.
+     * Home and Netease keep the native path untouched.
+     */
+    var allowNative = true
+        set(value) {
+            if (field == value) return
+            field = value
+            settingsDirty = true
+            refresh()
+        }
+    /** Opacity of the blurred content layer; < 255 lets crisp native content
+     *  show through instead of a flat colour plate. */
+    var fallbackOpacity = 255
+        set(value) { field = value.coerceIn(0, 255); invalidate() }
+    /** Fraction of the band that stays at full strength before the fade. */
+    var flatFadeStart = 0f
+        set(value) {
+            val next = value.coerceIn(0f, .9f)
+            if (field == next) return
+            field = next
+            fallbackMask = null
+            sampleKey = null
+            invalidate()
+        }
+    /** A 16dp radius turns small text into a flat wash; pages with sparse
+     *  content can dial it down so the entries stay recognisable. */
+    var fallbackBlurDp = 16f
+        set(value) { field = value.coerceAtLeast(1f); fallbackBlurRadius = Float.NaN; invalidate() }
+    var fallbackBackdropColor: Int? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            sampleKey = null
+            invalidate()
+        }
+    var smoothFallbackFade = false
+        set(value) {
+            if (field == value) return
+            field = value
+            fallbackMask = null
+            sampleKey = null
+            invalidate()
+        }
+
+    fun setStrength(value: Float) {
+        val next = value.coerceIn(0f, 1f)
+        if (strength == next) return
+        strength = next
+        effectKey = null
+        sampleKey = null
+        refresh()
+        invalidate()
+    }
+    private val layerPaint = Paint()
     private val observer = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean) { settingsDirty = true; refresh() }
     }
@@ -149,7 +258,8 @@ internal class ProgressiveBackdropBlur(
             }.getOrDefault(false)
             settingsDirty = false
         }
-        val enabled = settingsEnabled && props?.get("persist.sys.oplus.anim_level")?.trim()?.toIntOrNull() in 1..2
+        val enabled = strength > 0f && allowNative && settingsEnabled &&
+            props?.get("persist.sys.oplus.anim_level")?.trim()?.toIntOrNull() in 1..2
         if (props == null || !supported || !enabled || failed) {
             clearNative()
             if (effectView.background != null) effectView.background = null
@@ -175,13 +285,14 @@ internal class ProgressiveBackdropBlur(
                     else intArrayOf(0xFF000000.toInt() or surface, 0xB2000000.toInt() or surface, surface)
                 effectView.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply {
                     setColors(colors, if (dark) floatArrayOf(0f, 1f) else floatArrayOf(0f, .6f, 1f))
+                    alpha = (strength * 255).roundToInt()
                 }
-                val effect = createEffect!!.invoke(null, 30f, 0f, true, 3f, 0, 0, 0) as? RenderEffect
+                val effect = createEffect!!.invoke(null, 30f * strength, 0f, true, 3f, 0, 0, 0) as? RenderEffect
                     ?: error("Oplus gradient effect returned null")
                 setBackgroundEffect!!.invoke(null, effect, effectView)
                 native = true
                 effectKey = dark
-                report("coloros17-system radius=30->0 speed=3")
+                report("coloros17-system radius=${30f * strength}->0 speed=3")
                 invalidate()
             }
         } catch (error: Throwable) {
@@ -194,50 +305,80 @@ internal class ProgressiveBackdropBlur(
 
     override fun onDraw(canvas: Canvas) {
         if (!native) drawFallback(canvas)
-        drawSkin(canvas)
+        // On screen the skin must stay inside the fade band (an overlay above
+        // the header would otherwise paint over the native ink and glass).
+        // The optical recording is a different story: glasses sample the full
+        // backdrop, so it keeps the whole themed band.
+        drawSkin(canvas, clipSkinToViewport)
     }
 
     private data class SampleKey(
-        val width: Int, val height: Int, val scene: RenderNode?, val sceneX: Float, val sceneY: Float,
-        val blurTop: Int, val blurHeight: Int,
-        val skin: View?, val skinX: Int, val skinY: Int, val skinWidth: Int, val skinHeight: Int, val skinAlpha: Int,
+        val width: Int, val height: Int, val sceneNode: RenderNode?, val source: View?,
+        val sceneX: Float, val sceneY: Float,
+        val sourceWidth: Int, val sourceHeight: Int, val sourceScrollX: Int, val sourceScrollY: Int,
+        val sourceDirty: Boolean, val blurTop: Int, val blurHeight: Int,
+        val sampleOffsetY: Int, val skin: View?, val skinX: Int, val skinY: Int,
+        val skinWidth: Int, val skinHeight: Int, val skinAlpha: Int, val skinArtwork: android.graphics.Bitmap?,
     )
 
-    /** Oplus composites its native effect outside the View display list. Record the same
-     * progressive fallback and skin as a local-coordinate texture for optical consumers. */
-    fun sampleBackdrop(): RenderNode? {
+    /**
+     * Keep the original root-RenderNode sampling for shared/home callers.
+     * The more expensive visible-subtree composite is opt-in and is enabled
+     * only by the Bilibili search-page bridge.
+     */
+    fun sampleBackdrop(refresh: Boolean = false, minimumHeight: Int = 0): RenderNode? {
         if (!isHardwareAccelerated || width <= 0 || height <= 0) return null
+        val sampleHeight = maxOf(height, minimumHeight)
         val scene = source
-        val sceneNode = scene?.let(::displayList)
+        val visibleContentMode = sampleVisibleContentOnly
+        val sceneNode = if (visibleContentMode) null else scene?.let(::displayList)
         val decoration = visibleSkin()
-        if (sceneNode == null && decoration == null) return null
+        if ((if (visibleContentMode) scene == null else sceneNode == null) && decoration == null && skinArtwork == null) return null
         getLocationInWindow(position)
         var sceneX = 0f
         var sceneY = 0f
-        if (scene != null && sceneNode != null) {
+        if (scene != null && (visibleContentMode || sceneNode != null)) {
             scene.getLocationInWindow(sourcePosition)
-            sceneX = sourcePosition[0] - scene.x - position[0]
-            sceneY = sourcePosition[1] - scene.y - position[1]
+            if (visibleContentMode) {
+                sceneX = (sourcePosition[0] - position[0]).toFloat()
+                sceneY = (sourcePosition[1] - position[1]).toFloat()
+            } else {
+                sceneX = sourcePosition[0] - scene.x - position[0]
+                sceneY = sourcePosition[1] - scene.y - position[1]
+            }
         }
         decoration?.let(::resolveSkinPosition)
-        val key = SampleKey(width, height, sceneNode, sceneX, sceneY, blurTop, blurHeight, decoration,
+        val key = SampleKey(width, sampleHeight, sceneNode, if (visibleContentMode) scene else null, sceneX, sceneY,
+            if (visibleContentMode) scene?.width ?: 0 else 0,
+            if (visibleContentMode) scene?.height ?: 0 else 0,
+            if (visibleContentMode) scene?.scrollX ?: 0 else 0,
+            if (visibleContentMode) scene?.scrollY ?: 0 else 0,
+            visibleContentMode && scene?.isDirty == true,
+            blurTop, blurHeight, if (visibleContentMode) sampleContentOffsetY else 0, decoration,
             if (decoration == null) 0 else sourcePosition[0] - position[0],
             if (decoration == null) 0 else sourcePosition[1] - position[1],
-            decoration?.width ?: 0, decoration?.height ?: 0, displayedSkinAlpha.toInt())
+            decoration?.width ?: 0, decoration?.height ?: 0, displayedSkinAlpha.toInt(), skinArtwork)
         val composite = sampledNode ?: RenderNode("LiquidTabProgressiveSample").also { sampledNode = it }
         val geometryChanged = key != sampleKey
-        if (!geometryChanged && composite.hasDisplayList() && decoration?.isDirty != true) return composite
+        if (!refresh && !geometryChanged && composite.hasDisplayList() && decoration?.isDirty != true) return composite
         return runCatching {
-            composite.setPosition(0, 0, width, height)
+            composite.setPosition(0, 0, width, sampleHeight)
             val canvas = composite.beginRecording()
             try {
-                if (sceneNode != null) {
+                if (visibleContentMode) {
+                    if (scene != null) {
+                        // Keep the original content beneath the blur at every
+                        // strength, including zero, in the same sample coordinates.
+                        recordVisibleSubtree(canvas, scene, position[0], position[1], 0, 0)
+                        drawFallback(canvas)
+                    }
+                } else if (sceneNode != null) {
                     val save = canvas.save()
                     canvas.translate(sceneX, sceneY)
                     try { canvas.drawRenderNode(sceneNode) } finally { canvas.restoreToCount(save) }
                     drawFallback(canvas)
                 }
-                drawSkin(canvas)
+                drawSkin(canvas, false)
             } finally { composite.endRecording() }
             sampleKey = key
             if (geometryChanged) invalidate()
@@ -256,6 +397,97 @@ internal class ProgressiveBackdropBlur(
     private fun displayList(view: View): RenderNode? =
         runCatching { (renderNodeField?.get(view) as? RenderNode)?.takeIf(RenderNode::hasDisplayList) }.getOrNull()
 
+    /** Include child geometry in the retained key; scrolling lists move child nodes independently. */
+    private fun subtreeLayoutHash(root: View): Int {
+        val stack = ArrayDeque<View>()
+        stack.addLast(root)
+        var hash = 17
+        var visited = 0
+        while (stack.isNotEmpty() && visited++ < 3_000) {
+            val view = stack.removeLast()
+            if (view === this || view === effectView || view in excludedSampleRoots ||
+                !view.isShown || view.alpha <= 0.01f) continue
+            hash = 31 * hash + System.identityHashCode(view)
+            hash = 31 * hash + view.left
+            hash = 31 * hash + view.top
+            hash = 31 * hash + view.width
+            hash = 31 * hash + view.height
+            hash = 31 * hash + view.translationX.hashCode()
+            hash = 31 * hash + view.translationY.hashCode()
+            hash = 31 * hash + view.alpha.hashCode()
+            hash = 31 * hash + view.scrollX
+            hash = 31 * hash + view.scrollY
+            if (view is ViewGroup) {
+                for (index in view.childCount - 1 downTo 0) stack.addLast(view.getChildAt(index))
+            }
+        }
+        return hash
+    }
+
+    /**
+     * On this ROM a ViewGroup's mRenderNode contains its own background/ink but
+     * not the independently recorded child nodes. Composite every visible node
+     * in drawing order so the fallback samples real text, rows and cards too.
+     */
+    private fun recordVisibleSubtree(
+        canvas: Canvas, root: View, originX: Int, originY: Int, pad: Int, offsetY: Int,
+    ) {
+        root.rootView.getLocationInWindow(sampleRootPosition)
+        val clipOffsetX = sampleRootPosition[0] - originX + pad
+        val clipOffsetY = sampleRootPosition[1] - originY + pad + offsetY
+        val stack = ArrayDeque<Pair<View, Float>>()
+        stack.addLast(root to 1f)
+        var visited = 0
+        while (stack.isNotEmpty() && visited++ < 3_000) {
+            val (view, parentAlpha) = stack.removeLast()
+            if (view === this || view === effectView || view in excludedSampleRoots ||
+                !view.isShown) continue
+            val alpha = parentAlpha * view.alpha
+            if (alpha <= 0.01f) continue
+            if (view.width > 0 && view.height > 0 && view.getGlobalVisibleRect(visibleRect)) {
+                // Parent containers may contain their children's draw calls
+                // and an opaque page fill. Do not composite those backgrounds
+                // a second time over the real search content. Full-size empty
+                // containers and generic fill Views are backdrop-only as well.
+                val largeBackdrop = view.width >= width * 0.8f &&
+                    view.height >= blurHeight.coerceAtLeast(1) * 1.5f
+                val isBackdropContainer = (view is ViewGroup &&
+                    (view.childCount > 0 || largeBackdrop)) ||
+                    (view.javaClass == View::class.java && largeBackdrop)
+                val includeNode = !sampleVisibleContentOnly || !isBackdropContainer
+                val node = if (includeNode) displayList(view) else null
+                if (node != null) {
+                    view.getLocationInWindow(childPosition)
+                    val save = canvas.save()
+                    try {
+                        canvas.clipRect(
+                            (visibleRect.left + clipOffsetX).toFloat(),
+                            (visibleRect.top + clipOffsetY).toFloat(),
+                            (visibleRect.right + clipOffsetX).toFloat(),
+                            (visibleRect.bottom + clipOffsetY).toFloat(),
+                        )
+                        if (parentAlpha < 0.999f) {
+                            canvas.saveLayerAlpha(null, (parentAlpha * 255f).roundToInt())
+                        }
+                        // drawRenderNode applies the child's own position, translation and alpha.
+                        canvas.translate(
+                            childPosition[0] - originX + pad - node.left - node.translationX,
+                            childPosition[1] - originY + pad + offsetY - node.top - node.translationY,
+                        )
+                        canvas.drawRenderNode(node)
+                    } finally {
+                        canvas.restoreToCount(save)
+                    }
+                }
+            }
+            if (view is ViewGroup) {
+                for (index in view.childCount - 1 downTo 0) {
+                    stack.addLast(view.getChildAt(index) to alpha)
+                }
+            }
+        }
+    }
+
     private fun resolveSkinPosition(decoration: View) {
         val pinned = skinWindowOrigin
         if (pinned == null) decoration.getLocationInWindow(sourcePosition)
@@ -265,25 +497,69 @@ internal class ProgressiveBackdropBlur(
         }
     }
 
-    private fun drawSkin(canvas: Canvas) {
+    private fun drawSkin(canvas: Canvas, clipToBand: Boolean) {
         if (width <= 0 || height <= 0) return
+        if (skinArtwork != null) {
+            val viewportBottom = if (blurHeight > 0) (blurTop + blurHeight).coerceIn(0, height) else height
+            drawRecordedSkin(canvas, width, viewportBottom)
+            return
+        }
         val decoration = visibleSkin() ?: return
         resolveSkinPosition(decoration)
         getLocationInWindow(position)
         val skinY = sourcePosition[1] - position[1]
         val save = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), displayedSkinAlpha.toInt())
         try {
+            if (clipSkinToViewport && blurHeight > 0) {
+                // On-screen draws start at the band so an overlay above the
+                // header cannot repaint the themed fill over the capsules.
+                // Optical sampling starts at the view top and still stops at
+                // the band's bottom edge where the page content takes over.
+                val skinTop = if (clipToBand) blurTop.toFloat() else 0f
+                canvas.clipRect(0f, skinTop, width.toFloat(),
+                    (blurTop + blurHeight).toFloat().coerceAtMost(height.toFloat()))
+            }
             val translated = canvas.save()
             canvas.translate((sourcePosition[0] - position[0]).toFloat(), skinY.toFloat())
             try { decoration.draw(canvas) } finally { canvas.restoreToCount(translated) }
-            val bottom = (skinY + decoration.height).toFloat().coerceIn(1f, height.toFloat())
-            val fade = (24f * resources.displayMetrics.density).coerceAtMost(bottom)
+            // In viewport-clipped mode the theme fades out with the blur band,
+            // not at the decoration's own (usually much higher) bottom edge.
+            val bottom = if (clipSkinToViewport && blurHeight > 0)
+                (blurTop + blurHeight).toFloat().coerceAtMost(height.toFloat())
+            else (skinY + decoration.height).toFloat().coerceIn(1f, height.toFloat())
+            val fade = if (clipSkinToViewport && blurHeight > 0)
+                (blurHeight * (1f - flatFadeStart)).coerceIn(1f, bottom)
+            else (24f * resources.displayMetrics.density).coerceAtMost(bottom)
             setMask(bottom - fade, bottom)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), mask)
         } finally { canvas.restoreToCount(save) }
     }
 
+    /** Draw the imported artwork in the same viewport coordinates as the blur. */
+    fun drawRecordedSkin(canvas: Canvas, width: Int, height: Int) {
+        val artwork = skinArtwork ?: return
+        val artworkHeight = width.toFloat() / artwork.width * artwork.height
+        val bottom = minOf(height.toFloat(), artworkHeight)
+        if (bottom <= 0f) return
+        val save = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), bottom, displayedSkinAlpha.toInt())
+        try {
+            // The window width fixes the scale. The moving blur band only clips the bitmap.
+            canvas.clipRect(0f, 0f, width.toFloat(), bottom)
+            skinArtworkBounds.set(0f, 0f, width.toFloat(), artworkHeight)
+            canvas.drawBitmap(artwork, null, skinArtworkBounds, skinArtworkPaint)
+            val fade = (24f * resources.displayMetrics.density).coerceAtMost(bottom)
+            setMask(bottom - fade, bottom)
+            canvas.drawRect(0f, 0f, width.toFloat(), bottom, mask)
+        } finally { canvas.restoreToCount(save) }
+    }
+
     private fun drawFallback(canvas: Canvas) {
+        if (strength <= 0f) return
+        if (sampleVisibleContentOnly) drawVisibleContentFallback(canvas) else drawLegacyFallback(canvas)
+    }
+
+    /** Original shared/home fallback: sample the source View's own RenderNode unchanged. */
+    private fun drawLegacyFallback(canvas: Canvas) {
         if (!canvas.isHardwareAccelerated || width <= 0 || height <= 0) return
         val top = blurTop.toFloat()
         val viewportHeight = (if (blurHeight > 0) blurHeight else height).toFloat()
@@ -299,34 +575,122 @@ internal class ProgressiveBackdropBlur(
             val pad = (48f * resources.displayMetrics.density).toInt()
             val key = RetainedBackdropKey(sourceNode, width + 2 * pad, height + 2 * pad,
                 sourcePosition[0] - scene.x - position[0] + pad,
-                sourcePosition[1] - scene.y - position[1] + pad, originX = -pad, originY = -pad)
-            if (backdropKey != key || !node.hasDisplayList()) {
+                sourcePosition[1] - scene.y - position[1] + pad,
+                baseColor = fallbackBackdropColor, originX = -pad, originY = -pad)
+            recordRootBackdrop(sourceNode, key)
+            drawBlurredLayer(canvas, width.toFloat(), top, viewportHeight, clipTop, clipBottom)
+        }.onFailure { report("fallback-draw: ${it.javaClass.simpleName}") }
+    }
+
+    /** Compose chrome already has a content-only recording in its own coordinates. */
+    fun drawRecordedBlur(canvas: Canvas, source: RenderNode, width: Int, height: Int) {
+        if (strength <= 0f || !canvas.isHardwareAccelerated || !source.hasDisplayList() ||
+            width <= 0 || height <= 0) return
+        val pad = (48f * resources.displayMetrics.density).toInt()
+        val key = RetainedBackdropKey(source, width + 2 * pad, height + 2 * pad,
+            pad.toFloat(), pad.toFloat(), baseColor = fallbackBackdropColor, originX = -pad, originY = -pad)
+        recordRootBackdrop(source, key)
+        drawBlurredLayer(canvas, width.toFloat(), 0f, height.toFloat(), 0f, height.toFloat())
+    }
+
+    private fun recordRootBackdrop(source: RenderNode, key: RetainedBackdropKey) {
+        if (backdropKey == key && node.hasDisplayList()) return
+        node.setPosition(key.originX, key.originY, key.originX + key.width, key.originY + key.height)
+        val recording = node.beginRecording()
+        try {
+            key.baseColor?.let { recording.drawColor(it) }
+            recording.translate(key.translationX, key.translationY)
+            recording.drawRenderNode(source)
+        } finally { node.endRecording() }
+        backdropKey = key
+    }
+
+    /** Search-only fallback: record visible leaf nodes while omitting opaque page containers. */
+    private fun drawVisibleContentFallback(canvas: Canvas) {
+        if (!canvas.isHardwareAccelerated || width <= 0 || height <= 0) {
+            report("fallback-skip: hardware=" + canvas.isHardwareAccelerated + " size=" + width + "x" + height)
+            return
+        }
+        val top = blurTop.toFloat()
+        val viewportHeight = (if (blurHeight > 0) blurHeight else height).toFloat()
+        val bottom = top + viewportHeight
+        val clipTop = maxOf(0f, top)
+        val clipBottom = minOf(height.toFloat(), bottom)
+        if (clipBottom <= clipTop) {
+            report("fallback-skip: empty-clip top=" + top + " bottom=" + bottom + " viewHeight=" + height)
+            return
+        }
+        val scene = source ?: run {
+            report("fallback-skip: source=null")
+            return
+        }
+        scene.getLocationInWindow(sourcePosition)
+        getLocationInWindow(position)
+        report("fallback-draw: source=" + scene.javaClass.name + " size=" + scene.width + "x" + scene.height +
+            " alpha=" + scene.alpha + " sourceY=" + sourcePosition[1] + " viewY=" + position[1] +
+            " blurTop=" + top + " blurHeight=" + viewportHeight + " opacity=" + fallbackOpacity +
+            " radiusDp=" + fallbackBlurDp)
+        runCatching {
+            scene.getLocationInWindow(sourcePosition)
+            getLocationInWindow(position)
+            val pad = (48f * resources.displayMetrics.density).toInt()
+            val translateX = sourcePosition[0] - position[0] + pad
+            val layoutHash = subtreeLayoutHash(scene)
+            val key = RetainedBackdropKey(scene, width + 2 * pad, height + 2 * pad,
+                translateX.toFloat(), (sourcePosition[1] - position[1] + pad).toFloat(),
+                baseColor = fallbackBackdropColor,
+                originX = -pad, originY = -pad, sourceWidth = scene.width, sourceHeight = scene.height,
+                sourceScrollX = scene.scrollX, sourceScrollY = scene.scrollY,
+                sourceLayoutHash = layoutHash, sourceSampleOffsetY = sampleContentOffsetY)
+            if (backdropKey != key || !node.hasDisplayList() || scene.isDirty) {
                 node.setPosition(-pad, -pad, width + pad, height + pad)
-                val recording = node.beginRecording()
+                val recording = node.beginRecording(width + 2 * pad, height + 2 * pad)
                 try {
-                    recording.translate(key.translationX, key.translationY)
-                    recording.drawRenderNode(sourceNode)
+                    // Blur the ink and the page together. Blurring transparent
+                    // ink alone leaves the sharp original visible underneath.
+                    key.baseColor?.let { recording.drawColor(it) }
+                    recordVisibleSubtree(recording, scene, position[0], position[1], pad, sampleContentOffsetY)
                 } finally { node.endRecording() }
                 backdropKey = key
             }
-            val blur = 16f * resources.displayMetrics.density
-            if (fallbackBlurRadius != blur) {
-                node.setRenderEffect(RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP))
-                fallbackBlurRadius = blur
-            }
-            val save = canvas.saveLayer(0f, clipTop, width.toFloat(), clipBottom, null)
-            try {
-                canvas.clipRect(0f, clipTop, width.toFloat(), clipBottom)
-                canvas.drawRenderNode(node)
-                if (fallbackMask == null || fallbackMaskTop != top || fallbackMaskHeight != viewportHeight) {
-                    fallbackMaskTop = top
-                    fallbackMaskHeight = viewportHeight
-                    fallbackMask = LinearGradient(0f, top, 0f, bottom, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-                }
-                mask.shader = fallbackMask
-                canvas.drawRect(0f, clipTop, width.toFloat(), clipBottom, mask)
-            } finally { canvas.restoreToCount(save) }
+            drawBlurredLayer(canvas, width.toFloat(), top, viewportHeight, clipTop, clipBottom)
         }.onFailure { report("fallback-draw: ${it.javaClass.simpleName}") }
+    }
+
+    private fun drawBlurredLayer(canvas: Canvas, width: Float, top: Float, height: Float,
+                                 clipTop: Float, clipBottom: Float) {
+        val blur = fallbackBlurDp * strength * resources.displayMetrics.density
+        if (fallbackBlurRadius != blur) {
+            node.setRenderEffect(RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP))
+            fallbackBlurRadius = blur
+        }
+        val bottom = top + height
+        if (fallbackMask == null || fallbackMaskTop != top || fallbackMaskHeight != height) {
+            fallbackMaskTop = top
+            fallbackMaskHeight = height
+            fallbackMask = if (smoothFallbackFade) {
+                RuntimeShader("""
+                    uniform float2 fade;
+                    half4 main(float2 coord) {
+                        return half4(1.0, 1.0, 1.0, 1.0 - smoothstep(fade.x, fade.y, coord.y));
+                    }
+                """.trimIndent()).apply { setFloatUniform("fade", top + height * flatFadeStart, bottom) }
+            } else if (flatFadeStart <= 0f) {
+                LinearGradient(0f, top, 0f, bottom, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            } else {
+                LinearGradient(0f, top, 0f, bottom, intArrayOf(Color.WHITE, Color.WHITE, Color.TRANSPARENT),
+                    floatArrayOf(0f, flatFadeStart, 1f), Shader.TileMode.CLAMP)
+            }
+        }
+        val opacity = (fallbackOpacity * strength).roundToInt()
+        val layer = if (opacity >= 255) null else layerPaint.apply { alpha = opacity }
+        val save = canvas.saveLayer(0f, clipTop, width, clipBottom, layer)
+        try {
+            canvas.clipRect(0f, clipTop, width, clipBottom)
+            canvas.drawRenderNode(node)
+            mask.shader = fallbackMask
+            canvas.drawRect(0f, clipTop, width, clipBottom, mask)
+        } finally { canvas.restoreToCount(save) }
     }
 
     private fun report(value: String) {

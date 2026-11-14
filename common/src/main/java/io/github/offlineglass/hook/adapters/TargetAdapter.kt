@@ -263,6 +263,7 @@ internal interface AppNavigationState {
     fun prepare(source: ViewGroup?, schedule: (Long, () -> Unit) -> Unit) = Unit
     /** Decoration fills the panel independently of icon-slot projection. */
     fun drawNavigationBackground(canvas: Canvas, frame: AdapterNavigationFrame, source: ViewGroup?) = Unit
+    fun drawProjectedNavigationIcon(canvas: Canvas, slot: View, selected: Boolean, width: Float, height: Float): Boolean = false
     fun captureNavigation(source: ViewGroup, target: android.graphics.Bitmap): Boolean = false
     fun acceptCapturedNavigation(source: ViewGroup?, target: android.graphics.Bitmap, selectedIndex: Int): Boolean = true
     fun acceptAndCommitNavigationSnapshot(

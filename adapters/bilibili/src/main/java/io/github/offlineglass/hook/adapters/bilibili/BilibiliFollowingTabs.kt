@@ -42,7 +42,7 @@ internal class BilibiliFollowingTabs(private val bar: ViewGroup, private val tab
         XposedHelpers.callMethod(tabs, "setTabIndicatorFullWidth", true)
     }
 
-    fun update(config: GlassConfig, dark: Boolean, source: View?) {
+    fun update(config: GlassConfig, dark: Boolean, source: View?, recording: android.graphics.RenderNode?) {
         val strip = tabs.getChildAt(0) as? ViewGroup ?: return
         if (strip.childCount != 2) return
         val density = tabs.resources.displayMetrics.density
@@ -81,7 +81,7 @@ internal class BilibiliFollowingTabs(private val bar: ViewGroup, private val tab
         }
         selected.surfaceColor = if (dark) 0xff777781.toInt() else Color.WHITE
         selected.backdropBaseColor = if (dark) 0xff17181a.toInt() else Color.WHITE
-        selected.update(config, dark, source)
+        selected.update(config, dark, source, recording)
         if (source?.isDirty == true) selected.refreshBackdrop()
     }
 

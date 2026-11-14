@@ -195,7 +195,9 @@ internal object BilibiliDynamicCompose {
         private val root = WeakReference(root)
         private var host = WeakReference<View>(null)
         private var glass: BilibiliTopBarGlass? = null
+        private var blur: BilibiliProgressiveBlur? = null
         private val recording = RenderNode("BilibiliDynamicContentWithoutHeader")
+        private val opticalBackdrop = RenderNode("BilibiliDynamicBlurredBackdrop")
         private var capturing = false
         private var headerHeight = 0
         private var disposed = false
@@ -206,6 +208,8 @@ internal object BilibiliDynamicCompose {
         private var recordedDark = false
         private var recordedWidth = 0
         private var recordedHeight = 0
+        private var recordedHeaderHeight = 0
+        private var recordedArtwork: android.graphics.Bitmap? = null
         private val canvasMatrix = android.graphics.Matrix()
         private val canvasMatrixValues = FloatArray(9)
         var hasHeader = false
@@ -232,8 +236,12 @@ internal object BilibiliDynamicCompose {
             if (host.get() === view) return
             host.get()?.let { BilibiliComposeInsets.remove(it) }
             glass?.release()
+            blur?.release()
+            recording.discardDisplayList()
+            opticalBackdrop.discardDisplayList()
             host = WeakReference(view)
             glass = BilibiliTopBarGlass(view).apply { canvasContentMotion = true }
+            blur = BilibiliProgressiveBlur(view.context, "following-compose")
             val density = view.resources.displayMetrics.density
             val status = view.resources.getIdentifier("status_bar_height", "dimen", "android")
                 .takeIf { it != 0 }?.let { view.resources.getDimensionPixelSize(it) } ?: 0
@@ -251,23 +259,45 @@ internal object BilibiliDynamicCompose {
                 BilibiliComposeInsets.requestContentMeasure(view)
             }
             if (!enabled || !view.isShown || view.width <= 0 || view.height <= 0) return
+            val artwork = BilibiliLocalSkin.artwork?.header
+            blur?.skinArtwork = artwork
             dark = when (config.themeMode) {
                 GlassConfig.THEME_LIGHT -> false
                 GlassConfig.THEME_DARK -> true
                 else -> view.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
             }
             if (recording.hasDisplayList() && !view.isDirty && recordedConfig == config && recordedDark == dark &&
-                recordedWidth == view.width && recordedHeight == view.height) return
+                recordedWidth == view.width && recordedHeight == view.height && recordedHeaderHeight == headerHeight &&
+                recordedArtwork === artwork) return
+            blur?.applyTopBlurConfig(config.searchBlur, dark)
             runCatching {
                 recording.setPosition(0, 0, view.width, view.height)
                 val canvas = recording.beginRecording()
                 capturing = true
                 try { view.draw(canvas) } finally { capturing = false; recording.endRecording() }
-                glass?.updateRecorded(config, dark, view, recording)
+                val bandHeight = headerHeight.coerceAtMost(view.height)
+                val blurredBackdrop = blur
+                val sample = if (config.backdropCapture && !config.solidBarEnabled &&
+                    (config.searchBlur.strength > 0f || artwork != null) && bandHeight > 0 && blurredBackdrop != null) {
+                    opticalBackdrop.setPosition(0, 0, view.width, bandHeight)
+                    val backdropCanvas = opticalBackdrop.beginRecording()
+                    try {
+                        backdropCanvas.drawRenderNode(recording)
+                        blurredBackdrop.drawRecordedBlur(backdropCanvas, recording, view.width, bandHeight)
+                        blurredBackdrop.drawRecordedSkin(backdropCanvas, view.width, bandHeight)
+                    } finally { opticalBackdrop.endRecording() }
+                    opticalBackdrop
+                } else {
+                    opticalBackdrop.discardDisplayList()
+                    recording
+                }
+                glass?.updateRecorded(config, dark, view, sample)
                 recordedConfig = config
                 recordedDark = dark
                 recordedWidth = view.width
                 recordedHeight = view.height
+                recordedHeaderHeight = headerHeight
+                recordedArtwork = artwork
             }.onFailure {
                 failed = true
                 BilibiliComposeInsets.remove(view)
@@ -286,12 +316,22 @@ internal object BilibiliDynamicCompose {
             val nextHeight = height.roundToInt()
             if (nextHeight > 0 && nextHeight != headerHeight) {
                 headerHeight = nextHeight
-                view.post { if (enabled) BilibiliComposeInsets.set(view, headerHeight) }
+                view.post {
+                    if (enabled) {
+                        BilibiliComposeInsets.set(view, headerHeight)
+                        view.invalidate()
+                    }
+                }
             }
             val (nativeCanvas, field) = BilibiliCanvasAccess.resolve(scope)
             val canvas = field.get(nativeCanvas) as Canvas
             val density = view.resources.displayMetrics.density
             val status = root.get()?.rootWindowInsets?.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())?.top ?: 0
+            // This header draws inside Compose, where the recorded backdrop can
+            // be replayed behind its native ink without a separate window overlay.
+            val bandHeight = nextHeight.coerceAtMost(view.height)
+            blur?.drawRecordedBlur(canvas, recording, view.width, bandHeight)
+            blur?.drawRecordedSkin(canvas, view.width, bandHeight)
             glass?.apply {
                 canvas.getMatrix(canvasMatrix)
                 val values = canvasMatrixValues.also(canvasMatrix::getValues)
@@ -319,6 +359,7 @@ internal object BilibiliDynamicCompose {
             active = false
             host.get()?.let { BilibiliComposeInsets.remove(it); BilibiliComposeInsets.requestContentMeasure(it) }
             recording.discardDisplayList()
+            opticalBackdrop.discardDisplayList()
         }
         fun fail(error: Throwable) {
             failed = true
@@ -326,6 +367,13 @@ internal object BilibiliDynamicCompose {
             android.util.Log.w("LiquidTabTopBar", "CMP header reverted to native drawing", error)
             XposedBridge.log("[LiquidTab][Dynamic] CMP draw failed: ${error.javaClass.name}: ${error.message}")
         }
-        fun dispose() { deactivate(); disposed = true; glass?.release(); recording.discardDisplayList() }
+        fun dispose() {
+            deactivate()
+            disposed = true
+            glass?.release()
+            blur?.release()
+            recording.discardDisplayList()
+            opticalBackdrop.discardDisplayList()
+        }
     }
 }

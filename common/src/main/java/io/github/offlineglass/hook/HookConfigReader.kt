@@ -12,6 +12,7 @@ import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.config.BottomBarStyle
 import io.github.offlineglass.config.TopGlassConfig
 import io.github.offlineglass.config.PageHookConfig
+import io.github.offlineglass.config.SearchBlurConfig
 import io.github.offlineglass.config.ConfigRequestReceiver
 import io.github.offlineglass.targets.AppCatalog
 import io.github.offlineglass.hook.adapters.TargetAdapterRegistry
@@ -340,6 +341,7 @@ object HookConfigReader {
         topGlass = TopGlassConfig.read(
             { k, d -> p.getInt(prefix + k, d) }),
         pageHooks = PageHookConfig.read({ k, d -> p.getBoolean(prefix + k, d) }, defaults.pageHooks),
+        searchBlur = SearchBlurConfig.read({ k, d -> p.getInt(prefix + k, d) }, defaults.searchBlur),
     ).normalized()
 
     private const val MODULE_PACKAGE = ConfigContract.MODULE_PACKAGE

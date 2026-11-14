@@ -45,7 +45,7 @@ internal object ViewportGlassContent {
                     val native = param.thisObject as? View ?: return
                     val canvas = param.args.firstOrNull() as? Canvas ?: return
                     if (native in drawing) return
-                    val glass = owners[native]?.get()?.takeIf { it.motionActive } ?: return
+                    val glass = owners[native]?.get()?.takeIf { it.motionActive || it.clipsRestingContent } ?: return
                     val save = canvas.save()
                     drawing.add(native)
                     saves[param] = canvas to save
@@ -65,7 +65,7 @@ internal object ViewportGlassContent {
 
     /** Same draw boundary used by the debug fixture without requiring Xposed. */
     fun draw(view: View, canvas: Canvas, content: () -> Unit) {
-        val glass = owners[view]?.get()?.takeIf { it.motionActive }
+        val glass = owners[view]?.get()?.takeIf { it.motionActive || it.clipsRestingContent }
         val save = canvas.save()
         try { glass?.transformContent(canvas, view); content() }
         finally { canvas.restoreToCount(save) }

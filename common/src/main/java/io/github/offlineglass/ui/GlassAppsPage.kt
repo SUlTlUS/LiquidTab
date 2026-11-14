@@ -4,14 +4,17 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import dev.liquidglass.ios27.*
 import io.github.offlineglass.config.ManagerSettings
+import io.github.offlineglass.config.SearchBlurMode
 import io.github.offlineglass.targets.AppCatalog
 import io.github.offlineglass.targets.TargetSpec
+import kotlin.math.roundToInt
 
 @Composable
 internal fun GlassAppsPage(settings: ManagerSettings, padding: PaddingValues, actions: UiActions,
@@ -70,6 +73,28 @@ private fun GlassAppDetail(target: TargetSpec, settings: ManagerSettings, paddin
                 trailing = { ManagerGlassToggle("播放页 Hook", config.pageHooks.playback) { value ->
                     actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(playback = value)))
                 } })
+        } }
+        if (target.key == "bilibili") item("search-blur") { ManagerGlassSection(
+            title = "顶栏渐进模糊",
+            footer = "适用于首页、关注页和搜索页。ColorOS 原生模糊不可用时，自动回退到软件模糊。",
+        ) {
+            val blur = config.searchBlur
+            for (mode in SearchBlurMode.entries) {
+                val label = when (mode) {
+                    SearchBlurMode.COLOR_OS -> "ColorOS 原生"
+                    SearchBlurMode.SKETCH -> "Sketch 原版"
+                }
+                Ios27ListRow(label, disclosure = false,
+                    trailing = { RadioButton(selected = blur.mode == mode, onClick = null) },
+                    onClick = {
+                        if (blur.mode != mode) actions.setAppConfig(target.packageName,
+                            config.copy(searchBlur = blur.copy(mode = mode)))
+                    })
+            }
+            GlassSettingSlider("模糊强度", blur.strengthPercent.toFloat(), 0f..100f, "%") { value ->
+                actions.setAppConfig(target.packageName,
+                    config.copy(searchBlur = blur.copy(strengthPercent = value.roundToInt())))
+            }
         } }
         item("entries") { ManagerGlassSection(title = "底栏入口",
             footer = "至少保留一个入口。关闭后移除对应图标、文字和触控入口；重新打开应用后生效。") {

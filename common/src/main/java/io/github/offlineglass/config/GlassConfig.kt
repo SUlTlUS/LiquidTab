@@ -41,6 +41,7 @@ data class GlassConfig(
     val systemDark: Boolean = false,
     val topGlass: TopGlassConfig = TopGlassConfig(),
     val pageHooks: PageHookConfig = PageHookConfig(),
+    val searchBlur: SearchBlurConfig = SearchBlurConfig(),
 ) {
     fun normalized(): GlassConfig = copy(
         themeMode = themeMode.coerceIn(THEME_SYSTEM, THEME_DARK),
@@ -95,6 +96,7 @@ data class GlassConfig(
         putBoolean(ConfigContract.KEY_CLASSIC_NAVIGATION, value.classicNavigation)
         value.topGlass.write { k, v -> putInt(k, v) }
         value.pageHooks.write { k, v -> putBoolean(k, v) }
+        value.searchBlur.write { k, v -> putInt(k, v) }
     }
 
     companion object {
@@ -137,6 +139,7 @@ data class GlassConfig(
                 systemDark = bundle.getBoolean(ConfigContract.KEY_SYSTEM_DARK, false),
                 topGlass = TopGlassConfig.read(bundle::getInt),
                 pageHooks = PageHookConfig.read(bundle::getBoolean),
+                searchBlur = SearchBlurConfig.read(bundle::getInt),
             ).normalized()
         }
     }

@@ -10,6 +10,17 @@ class BilibiliTopBarIconPolicyTest {
         assertEquals(-1, BilibiliVisualPolicy.topBarText(-1, true))
     }
 
+    @Test fun midGrayHotwordTextIsCorrectedOnTheGlass() {
+        // #999-class rotating hotwords sat below the old light threshold and
+        // stayed unreadable on the translucent glass.
+        assertEquals(BilibiliVisualPolicy.LIGHT_FOREGROUND, BilibiliVisualPolicy.topBarText(0xff999999.toInt(), false))
+        assertEquals(0x802d2e32.toInt(), BilibiliVisualPolicy.topBarText(0x80999999.toInt(), false))
+        // Already-readable dark grays keep their intended hierarchy.
+        assertEquals(0xff808080.toInt(), BilibiliVisualPolicy.topBarText(0xff808080.toInt(), false))
+        // Dark mode already covered #999; keep it covered.
+        assertEquals(BilibiliVisualPolicy.DARK_FOREGROUND, BilibiliVisualPolicy.topBarText(0xff999999.toInt(), true))
+    }
+
     @Test fun transparentWhiteGlyphIsRecognizedWithoutTreatingOpaquePhotosAsMasks() {
         val whiteGlyph = IntArray(100) { if (it < 30) -1 else 0 }
         assertTrue(BilibiliVisualPolicy.isLightGlyph(whiteGlyph))

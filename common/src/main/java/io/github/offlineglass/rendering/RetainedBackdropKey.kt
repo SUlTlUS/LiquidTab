@@ -10,4 +10,10 @@ internal data class RetainedBackdropKey(
     val baseColor: Int? = null,
     val originX: Int = 0,
     val originY: Int = 0,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    val sourceScrollX: Int = 0,
+    val sourceScrollY: Int = 0,
+    val sourceLayoutHash: Int = 0,
+    val sourceSampleOffsetY: Int = 0,
 )

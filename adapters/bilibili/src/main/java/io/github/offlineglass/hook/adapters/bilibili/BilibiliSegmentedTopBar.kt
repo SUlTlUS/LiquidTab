@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
 
 /** Paint the native controls in place. Their layout, semantics and touch routing stay in the host. */
 internal class BilibiliSegmentedTopBar(private val row: View, private val categories: Boolean) :
-    Drawable(), Drawable.Callback {
+    Drawable(), Drawable.Callback, BilibiliInkRecorder {
     private data class Control(
         val id: Int, val bounds: Rect, val search: Boolean, val native: View? = null,
         val label: Boolean = false, val selected: Boolean = false,
@@ -139,10 +139,10 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         }.getOrDefault(false)
     }
 
-    fun refreshBackdrop() = invalidateSelf()
+    override fun refreshBackdrop() = invalidateSelf()
     fun refreshGeometry() { lastScan = -250L }
 
-    fun beginForeground(canvas: Canvas): Canvas? {
+    override fun beginForeground(canvas: Canvas): Canvas? {
         if (recordingForeground || !canvas.isHardwareAccelerated ||
             parts.none { it.surface.motionActive || it.control.foregroundDx != 0 } ||
             row.width <= 0 || row.height <= 0) return null
@@ -154,7 +154,7 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         }
     }
 
-    fun finishForeground(canvas: Canvas, draw: Boolean) {
+    override fun finishForeground(canvas: Canvas, draw: Boolean) {
         val node = requireNotNull(foreground)
         recordingForeground = false
         node.endRecording()

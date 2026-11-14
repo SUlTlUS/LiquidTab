@@ -4,6 +4,7 @@ internal object BilibiliVisualPolicy {
     const val NAVIGATION_ICON_SCALE = 1.16f
     const val LIGHT_FOREGROUND = -13816270 // 0xff2d2e32
     const val DARK_FOREGROUND = -657931 // 0xfff5f5f5
+    const val HOME_SECOND_ROW_CAPSULE_HEIGHT_DP = 44f
 
     data class ToolbarSpan(val left: Int, val right: Int) {
         val center get() = (left + right) / 2
@@ -51,6 +52,22 @@ internal object BilibiliVisualPolicy {
         return if (dark) luminance < 155f else luminance >= 160f
     }
 
+    /**
+     * Text tolerates slightly darker neutrals than glyph bitmaps do: the
+     * home hotword rotates through #999-class grays, which sat below the old
+     * light-mode threshold and stayed unreadable on the glass. Only draw-time
+     * text uses this; glyph detection keeps [needsContrast].
+     */
+    private fun textNeedsContrast(color: Int, dark: Boolean): Boolean {
+        if (color ushr 24 == 0) return false
+        val red = color ushr 16 and 255
+        val green = color ushr 8 and 255
+        val blue = color and 255
+        if (maxOf(red, green, blue) - minOf(red, green, blue) > 32) return false
+        val luminance = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+        return if (dark) luminance < 155f else luminance >= 140f
+    }
+
     fun isIconSize(width: Float, height: Float, density: Float): Boolean =
         density > 0f && width > 0f && height > 0f && width <= 64f * density && height <= 64f * density
 
@@ -80,7 +97,7 @@ internal object BilibiliVisualPolicy {
 
     /** Correct light neutral skin text only; retain alpha and colored selection states. */
     fun topBarText(color: Int, dark: Boolean): Int {
-        if (!needsContrast(color, dark)) return color
+        if (!textNeedsContrast(color, dark)) return color
         val foreground = if (dark) DARK_FOREGROUND else LIGHT_FOREGROUND
         return (color and -0x1000000) or (foreground and 0xffffff)
     }

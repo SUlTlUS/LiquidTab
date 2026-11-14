@@ -3,6 +3,7 @@ package io.github.offlineglass.hook.adapters.bilibili
 import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.ColorFilter
 import android.graphics.Outline
 import android.graphics.Point
 import android.graphics.Rect
@@ -30,21 +31,67 @@ import io.github.offlineglass.hook.HookConfigReader
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
+/**
+ * Home and the search page share one foreground recording contract: the row's
+ * dispatchDraw is captured into a RenderNode, then replayed with the moving
+ * capsules transformed. Keeping both behind one interface means one hook, one
+ * canvas swap and identical motion for native and Compose headers alike.
+ */
+internal interface BilibiliInkRecorder {
+    fun beginForeground(canvas: Canvas): Canvas?
+    fun finishForeground(canvas: Canvas, draw: Boolean)
+    fun refreshBackdrop()
+}
+
 /** Supported APKs keep native app-bar rows as owners of input and Compose state. */
 internal object BilibiliTopBarHooks {
     private const val MAIN_ACTIVITY = "tv.danmaku.bili.MainActivityV2"
+    /** The search entry is a separate Activity, so the home session never sees its header. */
+    private const val SEARCH_ACTIVITY_SUFFIX = "BiliMainSearchActivity"
     private val appBarClasses = setOf(
         "tv.danmaku.bili.home.widget.top.HomeAppBarLayout",
         "tv.danmaku.bili.ui.main2.widget.HomeAppBarLayout",
     )
     private val sessions = WeakHashMap<Activity, TopBarSession>()
+    private val searchSessions = WeakHashMap<Activity, BilibiliSearchPage>()
     private val glassRows = WeakHashMap<View, Boolean>()
-    private val splitRows = WeakHashMap<View, BilibiliSegmentedTopBar>()
+    private val inkRows = WeakHashMap<View, BilibiliInkRecorder>()
     private val contentSurfaces = WeakHashMap<View, Boolean>()
     private val floatingBodies = WeakHashMap<View, Boolean>()
     private val suppressedOrnaments = WeakHashMap<View, ChromeOrnament>()
     private val drawingRow = ThreadLocal<View?>()
+    /** A host may override dispatchDraw; the super call then re-enters this
+     *  hook for the SAME view. Only the outer frame owns the recording. */
+    private val dispatchStack = ThreadLocal<ArrayList<View>>()
+    private val hookedDispatch = HashSet<Class<*>>()
+    private var dispatchHook: XC_MethodHook? = null
     private var installed = false
+
+    /**
+     * Register a row for the shared foreground recording hook. The global
+     * ViewGroup hook covers the common case; a host subclass that declares its
+     * own dispatchDraw is hooked once, on demand, with the same callback.
+     */
+    internal fun registerInk(view: View, recorder: BilibiliInkRecorder?) {
+        if (recorder == null) {
+            inkRows.remove(view)
+            return
+        }
+        if (inkRows[view] === recorder) return
+        inkRows[view] = recorder
+        val hook = dispatchHook ?: return
+        val declaring = generateSequence(view.javaClass as Class<*>?) { it.superclass }
+            .firstOrNull { type ->
+                runCatching { type.getDeclaredMethod("dispatchDraw", Canvas::class.java) }.isSuccess
+            }
+        if (declaring == null || declaring === ViewGroup::class.java ||
+            !hookedDispatch.add(declaring)) return
+        runCatching { XposedBridge.hookAllMethods(declaring, "dispatchDraw", hook) }
+            .onFailure { XposedBridge.log("[LiquidTab][TopBar] search dispatch hook unavailable: $it") }
+    }
+
+    /** Only the search-entry Activity owns the flat three-control header. */
+    fun isBiliSearchActivity(name: String): Boolean = name.endsWith(SEARCH_ACTIVITY_SUFFIX)
 
     fun install(param: XC_LoadPackage.LoadPackageParam) {
         if (installed || param.packageName != "tv.danmaku.bili") return
@@ -55,6 +102,14 @@ internal object BilibiliTopBarHooks {
                 "playback" to { BilibiliPlaybackHeaderHooks.install(param.classLoader) },
                 "seamless" to { BilibiliSeamlessCoordinates.install(param.classLoader) },
                 "compose-insets" to { BilibiliComposeInsets.install(param.classLoader) },
+                "search-filter" to {
+                    BilibiliSearchFilterPopup.install { activity, panel ->
+                        val session = activity?.let(searchSessions::get)?.takeIf { it.acceptsFilterPopup }
+                            ?: searchSessions.values.firstOrNull { it.acceptsFilterPopup && it.ownsFilterPanel(panel) }
+                            ?: searchSessions.values.filter { it.acceptsFilterPopup }.singleOrNull()
+                        session?.openFilterPopup(panel)
+                    }
+                },
                 "dynamic" to { BilibiliDynamicCompose.install(param.classLoader) })) {
             runCatching(install).onFailure { XposedBridge.log("[LiquidTab][Bilibili] $name hooks unavailable: $it") }
         }
@@ -141,31 +196,47 @@ internal object BilibiliTopBarHooks {
         }
         // Drawing scope is confined to our two actual ComposeViews. Background
         // modifiers are preserved, so disabling the module restores them immediately.
-        XposedBridge.hookAllMethods(ViewGroup::class.java, "dispatchDraw", object : XC_MethodHook() {
-            private val captures = WeakHashMap<MethodHookParam, Pair<BilibiliSegmentedTopBar, Canvas>>()
+        val dispatchHook = object : XC_MethodHook() {
+            private val captures = WeakHashMap<MethodHookParam, Pair<BilibiliInkRecorder, Canvas>>()
 
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as? View ?: return
+                if (inkRows[view] != null) {
+                    val stack = dispatchStack.get() ?: ArrayList<View>(4).also { dispatchStack.set(it) }
+                    val nested = stack.contains(view)
+                    stack.add(view)
+                    if (nested) return
+                }
                 if (glassRows[view] == true) drawingRow.set(view)
                 BilibiliTopBarContrast.begin(view)
-                val split = splitRows[view] ?: return
+                val recorder = inkRows[view] ?: return
                 val canvas = param.args.firstOrNull() as? Canvas ?: return
-                val recording = split.beginForeground(canvas) ?: return
-                captures[param] = split to canvas
+                val recording = recorder.beginForeground(canvas) ?: return
+                captures[param] = recorder to canvas
                 param.args[0] = recording
             }
             override fun afterHookedMethod(param: MethodHookParam) {
+                val view = param.thisObject as? View ?: return
+                if (inkRows[view] != null) {
+                    val stack = dispatchStack.get()
+                    if (stack.isNullOrEmpty() || stack.lastOrNull() !== view) return
+                    stack.removeAt(stack.lastIndex)
+                    if (stack.contains(view)) return   // nested super call; outer owns the frame
+                }
                 try {
-                    captures.remove(param)?.let { (split, canvas) ->
+                    captures.remove(param)?.let { (recorder, canvas) ->
                         param.args[0] = canvas
-                        split.finishForeground(canvas, draw = param.throwable == null)
+                        recorder.finishForeground(canvas, draw = param.throwable == null)
                     }
                 } finally {
                     if (drawingRow.get() === param.thisObject) drawingRow.remove()
                     (param.thisObject as? View)?.let(BilibiliTopBarContrast::end)
                 }
             }
-        })
+        }
+        this.dispatchHook = dispatchHook
+        hookedDispatch.add(ViewGroup::class.java)
+        XposedBridge.hookAllMethods(ViewGroup::class.java, "dispatchDraw", dispatchHook)
         val drawHook = runCatching {
             val backgroundDraw = BilibiliApkContract.backgroundDraw(param.classLoader)
             XposedBridge.hookAllMethods(backgroundDraw.declaringClass, backgroundDraw.name, object : XC_MethodHook() {
@@ -185,34 +256,61 @@ internal object BilibiliTopBarHooks {
                     val height = Float.fromBits(size.toInt())
                     val tolerance = row.resources.displayMetrics.density * 2f
                     val wholeRow = width >= row.width - tolerance && height >= row.height - tolerance
-                    if (!wholeRow && splitRows[row]?.suppressSearchBackground(scope, width, height) != true) return
+                    val split = inkRows[row] as? BilibiliSegmentedTopBar
+                    if (!wholeRow && split?.suppressSearchBackground(scope, width, height) != true) return
                     runCatching { XposedHelpers.callMethod(scope, "drawContent") }
                         .onSuccess { param.setResult(null) }
                 }
             }).isNotEmpty()
         }.onFailure { XposedBridge.log("[LiquidTab][TopBar] background contract unavailable: $it") }.getOrDefault(false)
 
+        // Install the search observers during onCreate (after setContentView),
+        // before the first traversal. The first pre-draw then has measured
+        // views, so the enter animation never draws the stock header. Registering
+        // only in onPostResume left a 1-3 frame window of native chrome.
+        XposedBridge.hookAllMethods(Activity::class.java, "onCreate", object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val activity = param.thisObject as? Activity ?: return
+                if (!BilibiliApkContract.isTarget(activity)) return
+                if (isBiliSearchActivity(activity.javaClass.name)) {
+                    searchSessions.getOrPut(activity) { BilibiliSearchPage(activity) }.prepare()
+                }
+            }
+        })
         XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val activity = param.thisObject as? Activity ?: return
-                if (activity.javaClass.name != MAIN_ACTIVITY) return
                 if (!BilibiliApkContract.isTarget(activity)) return
-                sessions.getOrPut(activity) { TopBarSession(activity, drawHook) }.start()
+                val name = activity.javaClass.name
+                if (name == MAIN_ACTIVITY) {
+                    sessions.getOrPut(activity) { TopBarSession(activity, drawHook) }.start()
+                } else if (isBiliSearchActivity(name)) {
+                    searchSessions.getOrPut(activity) { BilibiliSearchPage(activity) }.start()
+                }
             }
         })
         XposedBridge.hookAllMethods(Activity::class.java, "onPause", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                (param.thisObject as? Activity)?.let { sessions[it]?.pause() }
+                (param.thisObject as? Activity)?.let {
+                    sessions[it]?.pause()
+                    searchSessions[it]?.pause()
+                }
             }
         })
         XposedBridge.hookAllMethods(Activity::class.java, "onEnterAnimationComplete", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                (param.thisObject as? Activity)?.let { sessions[it]?.onTransitionComplete() }
+                (param.thisObject as? Activity)?.let {
+                    sessions[it]?.onTransitionComplete()
+                    searchSessions[it]?.onTransitionComplete()
+                }
             }
         })
         XposedBridge.hookAllMethods(Activity::class.java, "onDestroy", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                (param.thisObject as? Activity)?.let { sessions.remove(it)?.dispose() }
+                (param.thisObject as? Activity)?.let {
+                    sessions.remove(it)?.dispose()
+                    searchSessions.remove(it)?.dispose()
+                }
             }
         })
     }
@@ -251,6 +349,7 @@ internal object BilibiliTopBarHooks {
         private val followingId = activity.resources.getIdentifier("following_home_container", "id", activity.packageName)
         private var nextFeedScan = 0L
         private var visibleFeeds = emptyList<ViewGroup>()
+        private var lastFeedLog = ""
         private val feedPadding = mutableMapOf<ViewGroup, FeedPadding>()
         private var sourcePadding: IntArray? = null
         private val parentPosition = IntArray(2)
@@ -439,6 +538,7 @@ internal object BilibiliTopBarHooks {
                     name(view) == "pager" && view.isShown &&
                         view.javaClass.name in setOf(
                             "com.bilibili.lib.homepage.widget.ChangeScrollableViewPager",
+                            "androidx.viewpager.widget.ViewPager",
                             "androidx.viewpager2.widget.ViewPager2",
                         )
                 }
@@ -450,13 +550,12 @@ internal object BilibiliTopBarHooks {
             val categoryLeadingX = categoryRow?.categoryLeadingInWindow(parentPosition)
                 ?: rows.firstNotNullOfOrNull { it.categoryLeadingInWindow(parentPosition) }
             val blur = homeBlur?.takeIf {
-                config.backdropCapture && !config.solidBarEnabled &&
-                    (categoryRow?.view?.isShown == true || rows.any { row -> row.view.isShown })
+                categoryRow?.view?.isShown == true || rows.any { row -> row.view.isShown }
             }
-            val sampled = blur?.sampleBackdrop()
+            val sampled = blur?.sampleForGlass(config)
             val glassBackdrop = if (sampled == null) backdrop else blur
             rows.forEach {
-                BilibiliTopBarContrast.register(it.view, dark)
+                BilibiliTopBarContrast.register(it.view, dark, homeCompose = it.isHomeActionRow && it.isCompose)
                 it.updateHomeSurface(config, dark, glassBackdrop, trackCategoryMotion,
                     recording = sampled, leadingWindowX = if (it.isHomeActionRow) categoryLeadingX else null)
             }
@@ -528,9 +627,12 @@ internal object BilibiliTopBarHooks {
             overlay.getLocationInWindow(parentPosition)
             if (parentPosition[1] != 0) overlay.translationY -= parentPosition[1].toFloat()
             overlay.setBlurViewport(collapseOffset, extent)
+            BilibiliLocalSkin.request(root)
+            overlay.skinArtwork = BilibiliLocalSkin.artwork?.header
             overlay.skin = skin
             overlay.skinWindowOrigin = skinOrigin
             overlay.skinAlpha = skinAlpha
+            overlay.applyTopBlurConfig(config.searchBlur, dark)
             overlay.update(dark, backdrop)
         }
 
@@ -551,6 +653,13 @@ internal object BilibiliTopBarHooks {
                 feedPadding.getOrPut(feed) { FeedPadding(feed) }.apply(
                     coverage, Triple(feed.width, feed.height, headerBottom - rootPosition[1]),
                 )
+            }
+            val signature = "$headerBottom|" + visibleFeeds.joinToString(",") {
+                "${it.javaClass.simpleName}@${it.paddingTop}"
+            }
+            if (signature != lastFeedLog) {
+                lastFeedLog = signature
+                XposedBridge.log("[LiquidTab][HomeInset] headerBottom=$headerBottom feeds=${visibleFeeds.size} $signature")
             }
         }
 
@@ -641,9 +750,9 @@ internal object BilibiliTopBarHooks {
         private fun restore() {
             restoreStatusBarAppearance()
             restoreAppearance()
-            rows.forEach { it.glass.release() }
+            rows.forEach { it.release() }
             rows.clear()
-            category?.row?.glass?.release()
+            category?.row?.release()
             category = null
             appBar = null
             scene = null
@@ -694,6 +803,7 @@ internal object BilibiliTopBarHooks {
 
         fun update(config: GlassConfig) {
             composeHeader = false
+            BilibiliLocalSkin.request(root)
             if (!ownsViewport) {
                 ownsViewport = true
                 content?.let { contentSurfaces[it] = true; it.requestLayout() }
@@ -768,7 +878,9 @@ internal object BilibiliTopBarHooks {
             }
             topChrome?.placeBlurBehindCategories(mediator?.blurParent)
             mediator?.update(toolbar, config, dark, topChrome?.endInset ?: 0)
-            topChrome?.update(strip, config, dark, skin, mediator?.backdrop ?: pager)
+            val chrome = topChrome
+            val sample = chrome?.update(strip, config, dark, skin, mediator?.backdrop ?: pager)
+            mediator?.updateBackdrop(config, dark, chrome?.blur, sample)
         }
 
         private fun updateSharedHeader(config: GlassConfig): Boolean {
@@ -819,13 +931,18 @@ internal object BilibiliTopBarHooks {
                 val extent = headerPosition[1] + bar.height + (24f * bar.resources.displayMetrics.density).roundToInt()
                 if (blur.layoutParams.height != extent) blur.layoutParams = blur.layoutParams.apply { height = extent }
                 blur.translationY = -parentY[1].toFloat()
+                blur.skinArtwork = BilibiliLocalSkin.artwork?.header
                 blur.skin = ornaments.firstOrNull()?.view
                 blur.skinAlpha = skinAlpha
+                blur.applyTopBlurConfig(config.searchBlur, dark)
                 blur.update(dark, source)
             }
+            val blur = sharedBlur
+            val sample = blur?.sampleForGlass(config)
+            val glassSource = if (sample == null) source else blur
             sharedRows.forEach {
                 BilibiliTopBarContrast.register(it.view, dark)
-                it.updateHomeSurface(config, dark, source)
+                it.updateHomeSurface(config, dark, glassSource, recording = sample)
             }
             bar.getLocationInWindow(headerPosition)
             val offset = runCatching {
@@ -844,6 +961,7 @@ internal object BilibiliTopBarHooks {
 
         fun refreshBackdrop() {
             topChrome?.refreshBackdrop()
+            sharedBlur?.invalidate()
             row?.glass?.refreshBackdrop()
             sharedRows.forEach { it.refreshHomeSurface() }
         }
@@ -886,7 +1004,7 @@ internal object BilibiliTopBarHooks {
         private val appBar = toolbar.parent as ViewGroup
         private val parent = appBar.parent as ViewGroup
         private val density = toolbar.resources.displayMetrics.density
-        private val blur = BilibiliProgressiveBlur(toolbar.context)
+        val blur = BilibiliProgressiveBlur(toolbar.context)
         private val buttons = FrameLayout(toolbar.context)
         private val button = find(toolbar) { name(it) == "fo_publish_menu" }
         private val buttonParent = button?.parent as? ViewGroup
@@ -943,22 +1061,30 @@ internal object BilibiliTopBarHooks {
             blur.elevation = density
         }
 
-        fun update(categories: View?, config: GlassConfig, dark: Boolean, skin: View?, backdrop: View?) {
+        fun update(categories: View?, config: GlassConfig, dark: Boolean, skin: View?, backdrop: View?): RenderNode? {
             BilibiliTopBarContrast.register(toolbar, dark)
             if (toolbar.background != null) { originalBackground = toolbar.background; toolbar.background = null }
             toolbar.clipToOutline = false
             toolbar.getLocationInWindow(position)
             parent.getLocationInWindow(parentPosition)
-            val extent = position[1] + toolbar.height + (24f * density).roundToInt()
+            val toolbarBottom = position[1] + toolbar.height
+            val categoryBottom = categories?.takeIf { it.isShown }?.let {
+                it.getLocationInWindow(position)
+                position[1] + it.height
+            } ?: toolbarBottom
+            val extent = maxOf(toolbarBottom, categoryBottom) + (24f * density).roundToInt()
             blur.layoutParams?.let { params ->
                 if (params.height != extent) { params.height = extent; blur.layoutParams = params }
             }
             val blurPosition = IntArray(2)
             (blur.parent as? View)?.getLocationInWindow(blurPosition)
             blur.translationY = -blurPosition[1].toFloat()
+            blur.applyTopBlurConfig(config.searchBlur, dark)
             blur.update(dark, backdrop)
+            blur.skinArtwork = BilibiliLocalSkin.artwork?.header
             blur.skin = skin
             blur.skinAlpha = skinAlphaFor(backdrop?.let { paddingTargets(it, null) }.orEmpty())
+            val sample = blur.sampleForGlass(config)
             buttons.visibility = if (categories?.isShown == true) View.VISIBLE else View.INVISIBLE
             if (button != null && categories != null) {
                 val iconColor = if (dark) Color.WHITE else Color.rgb(45, 46, 50)
@@ -989,9 +1115,10 @@ internal object BilibiliTopBarHooks {
                 val params = button.layoutParams as FrameLayout.LayoutParams
                 if (params.topMargin != top) { params.topMargin = top; button.layoutParams = params }
                 buttonRow?.maintainBackground()
-                buttonRow?.glass?.update(config, dark, backdrop)
-                if (backdrop?.isDirty == true) buttonRow?.glass?.refreshBackdrop()
+                buttonRow?.glass?.update(config, dark, if (sample == null) backdrop else blur, sample)
+                if (backdrop?.isDirty == true || blur.isDirty) buttonRow?.glass?.refreshBackdrop()
             }
+            return sample
         }
 
         fun refreshBackdrop() { blur.invalidate(); buttonRow?.glass?.refreshBackdrop() }
@@ -1072,9 +1199,6 @@ internal object BilibiliTopBarHooks {
                 }
                 if (child is ViewGroup) for (i in 0 until child.childCount) pending.add(child.getChildAt(i))
             }
-            row.glass.update(config, dark, body)
-            compactTabs?.update(config, dark, body)
-            if (body?.isDirty == true) row.glass.refreshBackdrop()
             val end = desired + bar.height + gap
             val visible = body?.let { verticalFeeds(it) }.orEmpty()
             feeds.keys.filter { !it.isAttachedToWindow }.toList().forEach { feeds.remove(it)?.restore() }
@@ -1084,6 +1208,13 @@ internal object BilibiliTopBarHooks {
                     .apply((end - position[1]).coerceAtLeast(0), Triple(it.width, it.height, end))
             }
         }
+        fun updateBackdrop(config: GlassConfig, dark: Boolean, blur: BilibiliProgressiveBlur?, sample: RenderNode?) {
+            val source = if (sample == null) body else blur
+            row.glass.update(config, dark, source, sample)
+            compactTabs?.update(config, dark, source, sample)
+            if (source?.isDirty == true || body?.isDirty == true) row.glass.refreshBackdrop()
+        }
+
         fun restore() {
             compactTabs?.restore()
             feeds.values.forEach { it.restore() }
@@ -1183,6 +1314,7 @@ internal object BilibiliTopBarHooks {
         val pager = (knownPager ?: find(source) {
             name(it) == "pager" && it.isShown && it.javaClass.name in setOf(
                 "com.bilibili.lib.homepage.widget.ChangeScrollableViewPager",
+                "androidx.viewpager.widget.ViewPager",
                 "androidx.viewpager2.widget.ViewPager2",
             )
         }) as? ViewGroup ?: return verticalFeeds(source)
@@ -1240,11 +1372,14 @@ internal object BilibiliTopBarHooks {
                 val recycler = "androidx.recyclerview.widget.RecyclerView" in classes
                 val scrollContainer = view is ScrollView || "androidx.core.widget.NestedScrollView" in classes
                 val compose = "androidx.compose.ui.platform.ComposeView" in classes
-                if ((recycler || scrollContainer || compose) && view.width >= source.width * 0.8f && view.height >= source.height * 0.6f &&
+                // 9.19 home recommendation feed is a GridView (AbsListView),
+                // not a RecyclerView. It still owns the native scroll offset.
+                val adapterList = "android.widget.AbsListView" in classes
+                if ((recycler || scrollContainer || compose || adapterList) && view.width >= source.width * 0.8f && view.height >= source.height * 0.6f &&
                     view.getGlobalVisibleRect(visibleRect) &&
                     visibleRect.width() >= sourceRect.width() * 0.7f &&
                     visibleRect.height() >= sourceRect.height() * 0.5f) {
-                    val vertical = scrollContainer || compose || runCatching {
+                    val vertical = scrollContainer || compose || adapterList || runCatching {
                         val manager = XposedHelpers.callMethod(view, "getLayoutManager")
                         XposedHelpers.callMethod(manager, "canScrollVertically") == true
                     }.getOrDefault(false)
@@ -1256,7 +1391,7 @@ internal object BilibiliTopBarHooks {
         return result
     }
 
-    private fun topBarDark(config: GlassConfig, view: View): Boolean = when (config.themeMode) {
+    fun topBarDark(config: GlassConfig, view: View): Boolean = when (config.themeMode) {
         GlassConfig.THEME_LIGHT -> false
         GlassConfig.THEME_DARK -> true
         else -> view.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -1303,7 +1438,7 @@ internal object BilibiliTopBarHooks {
 
         fun restore() {
             view.background = background
-            splitRows.remove(view)
+            inkRows.remove(view)
             segmented?.release()
             segmented = null
             BilibiliTopBarContrast.remove(view)
@@ -1314,6 +1449,14 @@ internal object BilibiliTopBarHooks {
                 view.layoutParams = params
             }
             view.invalidate()
+        }
+
+        /** Releases both the whole-row drawable and every segmented part. */
+        fun release() {
+            segmented?.release()
+            segmented = null
+            inkRows.remove(view)
+            glass.release()
         }
 
         fun maintainBackground() {
@@ -1343,17 +1486,17 @@ internal object BilibiliTopBarHooks {
                 view.clipToOutline = !useSplit
             }
             if (useSplit) {
-                splitRows[view] = requireNotNull(next)
+                inkRows[view] = requireNotNull(next)
                 if (current === glass) glass.release()
             } else {
-                splitRows.remove(view)
+                inkRows.remove(view)
                 glass.update(config, dark, backdrop, recording)
                 if (backdrop?.isDirty == true) glass.refreshBackdrop()
             }
         }
 
         fun refreshHomeSurface() {
-            splitRows[view]?.refreshBackdrop() ?: glass.refreshBackdrop()
+            inkRows[view]?.refreshBackdrop() ?: glass.refreshBackdrop()
         }
 
         fun refreshHomeGeometry() { segmented?.refreshGeometry() }
@@ -1373,7 +1516,10 @@ internal object BilibiliTopBarHooks {
         private val pager = (view.parent as? ViewGroup)?.let { parent ->
             (0 until parent.childCount).map { parent.getChildAt(it) }.firstOrNull {
                 name(it) == "pager" &&
-                    it.javaClass.name == "com.bilibili.lib.homepage.widget.ChangeScrollableViewPager"
+                    it.javaClass.name in setOf(
+                        "com.bilibili.lib.homepage.widget.ChangeScrollableViewPager",
+                        "androidx.viewpager.widget.ViewPager",
+                    )
             }
         }
         val pageViewport: View? get() = pager
@@ -1453,4 +1599,5 @@ internal object BilibiliTopBarHooks {
         }
         return null
     }
+
 }

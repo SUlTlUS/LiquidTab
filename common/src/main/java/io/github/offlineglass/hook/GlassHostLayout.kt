@@ -618,6 +618,7 @@ class GlassHostLayout(
             return
         }
         val slot = navigationSlotForAdapter(index) ?: return
+        if (appNavigationState?.drawProjectedNavigationIcon(canvas, slot, index == selectedIndex, iconWidth, iconHeight) == true) return
         fun icon(view: View): View? {
             if (view is ImageView && view.drawable != null && view.visibility == View.VISIBLE) return view
             if (view is TextView && view.compoundDrawables.any { it != null }) return view

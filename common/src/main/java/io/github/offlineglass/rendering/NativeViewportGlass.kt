@@ -59,7 +59,12 @@ internal class NativeViewportGlass(
     private var outlineRadius = 0f
     /** Whole Bilibili rows retain native child viewports inside the moving capsule. */
     var clipContentToSurface = false
+    var restingContentInsetDp = 0f
+    internal val clipsRestingContent: Boolean
+        get() = clipContentToSurface && restingContentInsetDp > 0f && !contentRect.isEmpty
     var useOriginalSketchMotion = false
+    /** Search-only guard for stale controls clipped out by a page transition. */
+    var requireVisibleBoundsForTouch = false
     private var originalMotion: OriginalSketchInteraction? = null
     private var ignoreOriginalFrames = false
     private val originalTransform = floatArrayOf(1f, 1f, 0f, 0f)
@@ -102,9 +107,35 @@ internal class NativeViewportGlass(
     private val targetPosition = IntArray(2)
     private var config = GlassConfig()
     private var interactionEnabled: Boolean? = null
+    /** Set while the owning page is hidden; window touches must not revive a stale surface. */
+    private var retired = false
+
+    /** Retire this surface on a page switch without destroying its reusable state. */
+    fun retire() {
+        if (retired) return
+        retired = true
+        ViewportGlassTouches.unregister(this)
+        ViewportGlassContent.unbind(this)
+        resetPress()
+        // The Sketch bridge owns a ComposeView in the window overlay. Leaving it
+        // attached paints a second press highlight over the returning home row.
+        originalMotion?.release()
+        originalMotion = null
+        node.discardDisplayList()
+        backdropKey = null
+        appliedBackdropEffect = null
+        invalidateSelf()
+    }
+
+    /** Re-arm only when the owning page is explicitly active again. update() must not do this. */
+    fun revive() {
+        if (!retired) return
+        retired = false
+        interactionEnabled = null
+    }
 
     private fun configureInteraction(value: GlassConfig) {
-        val enabled = value.liquidGlassEnabled && !value.solidBarEnabled && value.topGlass.interactive
+        val enabled = !retired && value.liquidGlassEnabled && !value.solidBarEnabled && value.topGlass.interactive
         if (enabled) {
             ViewportGlassTouches.register(this)
             bindContent()
@@ -282,7 +313,7 @@ internal class NativeViewportGlass(
             if (useOriginalSketchMotion) pressProgress else pressProgress.coerceIn(0f, 1.15f)
         } else 0f
         contentRect.set(rect)
-        if (liquid && useOriginalSketchMotion && originalMotion == null && target.isAttachedToWindow) {
+        if (liquid && useOriginalSketchMotion && !retired && originalMotion == null && target.isAttachedToWindow) {
             originalMotion = OriginalSketchInteraction(target,
                 onBegin = { x, y ->
                     ignoreOriginalFrames = false
@@ -472,9 +503,21 @@ internal class NativeViewportGlass(
     /** Observe the existing window dispatch; never consume or replace native listeners. */
     fun observeTouch(root: View, event: MotionEvent) {
         if (target.rootView !== root) return
+        if (retired) { resetPress(); return }
         if (!target.isShown || bounds.isEmpty || !config.liquidGlassEnabled || config.solidBarEnabled || !config.topGlass.interactive) {
             resetPress()
             return
+        }
+        // A tab switch can leave the old row VISIBLE but clipped off-screen.
+        // isShown() ignores clipping; letting such a row start a press would
+        // acquire the transient clip lease and repaint the outgoing top bar.
+        if (requireVisibleBoundsForTouch && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val visible = Rect()
+            if (target.alpha <= 0f || !target.getGlobalVisibleRect(visible) ||
+                !visible.contains(event.rawX.roundToInt(), event.rawY.roundToInt())) {
+                resetPress()
+                return
+            }
         }
         if (useOriginalSketchMotion) {
             if (!ValueAnimator.areAnimatorsEnabled()) { resetPress(); return }
@@ -566,15 +609,24 @@ internal class NativeViewportGlass(
     }
 
     fun transformContent(canvas: Canvas, native: View) {
-        if (!motionActive || contentRect.isEmpty) return
+        val moving = motionActive
+        if (contentRect.isEmpty || (!moving && !clipsRestingContent)) return
         if (clipContentToSurface) {
             target.getLocationInWindow(targetPosition)
             native.getLocationInWindow(sourcePosition)
+            val x = (targetPosition[0] - sourcePosition[0] + native.scrollX).toFloat()
+            val y = (targetPosition[1] - sourcePosition[1] + native.scrollY).toFloat()
             contentClip.set(clip)
-            contentClip.offset((targetPosition[0] - sourcePosition[0] + native.scrollX).toFloat(),
-                (targetPosition[1] - sourcePosition[1] + native.scrollY).toFloat())
+            contentClip.offset(x, y)
             canvas.clipPath(contentClip)
+            if (!moving) {
+                val inset = (restingContentInsetDp * target.resources.displayMetrics.density)
+                    .coerceAtMost(contentRect.width() / 2f)
+                canvas.clipRect(contentRect.left + x + inset, contentRect.top + y,
+                    contentRect.right + x - inset, contentRect.bottom + y)
+            }
         }
+        if (!moving) return
         writeContentTransform(native, motionMatrix)
         canvas.concat(motionMatrix)
     }

@@ -1,6 +1,11 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
 import android.graphics.Canvas
+import android.graphics.RectF
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.TargetAdapter
 
@@ -15,8 +20,9 @@ internal object BilibiliAdapter : TargetAdapter {
     override val hideRedrawnNavigationSource = true
     override val preserveNativeSourceMetrics = true
     override val trackSourceDrawableIdentity = true
-    override fun createNavigationState(context: android.content.Context) =
+    override fun createNavigationState(context: android.content.Context, host: GlassHostLayout) =
         object : io.github.offlineglass.hook.adapters.AppNavigationState {
+            private val hostLayout = host
             private var lastDark: Boolean? = null
             private var renderDark: Boolean? = null
             private var loggedLabels = false
@@ -28,6 +34,110 @@ internal object BilibiliAdapter : TargetAdapter {
             private val enlargedBounds = android.graphics.RectF()
             private val sourcePosition = IntArray(2)
             private val iconPosition = IntArray(2)
+            private val slotPosition = IntArray(2)
+            private var artwork: BilibiliLocalSkin.Artwork? = null
+            private var artworkSelection = -1
+            private var partsRevision = -1
+            private val skinBounds = android.graphics.RectF()
+            private val skinPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply { alpha = 96 }
+
+            override fun onHostFrame(host: View) {
+                BilibiliLocalSkin.request(host)
+                val current = BilibiliLocalSkin.artwork
+                val selection = hostLayout.meloXSelectedIndex
+                // A part switch changes what the getters return without changing
+                // the Artwork instance, so the cached snapshot needs its own cue.
+                BilibiliLocalSkin.partEnabled(BilibiliSkinParts.NAVIGATION)
+                val revision = BilibiliLocalSkin.partsRevision
+                if (artwork !== current || current != null && artworkSelection != selection ||
+                    revision != partsRevision) {
+                    artwork = current
+                    artworkSelection = selection
+                    partsRevision = revision
+                    hostLayout.invalidateNavigationSnapshot()
+                }
+            }
+
+            // The dynamic asset keys hold the publish button artwork, so the
+            // following/dynamic tab reads the shared channel artwork instead.
+            private fun tabForLabel(label: CharSequence?) = BilibiliSkinIcons.tab(label?.toString())
+
+            private fun navigationLabel(slot: View): TextView? = navigationLabels.firstNotNullOfOrNull { name ->
+                val id = slot.biliId(name)
+                if (id == View.NO_ID) null else slot.findViewById<View>(id) as? TextView
+            }
+
+            private fun importedIcon(slot: View, selected: Boolean, publish: Boolean): android.graphics.Bitmap? {
+                val skin = artwork ?: return null
+                if (publish) return skin.icon("dynamic", selected = false)
+                val tab = tabForLabel(navigationLabel(slot)?.text) ?: tabForLabel(slot.contentDescription) ?: return null
+                return skin.icon(tab, selected) ?: skin.icon(tab, false)
+            }
+
+            private fun labelTop(slot: View): Int? {
+                val label = navigationLabel(slot)?.takeIf { it.isShown && it.height > 0 } ?: return null
+                slot.getLocationInWindow(slotPosition)
+                label.getLocationInWindow(iconPosition)
+                return (iconPosition[1] - slotPosition[1]).takeIf { it in 1..slot.height }
+            }
+
+            private fun importedSnapshotIcons(source: ViewGroup, hidden: MutableMap<View, Float>): List<Pair<android.graphics.Bitmap, RectF>> {
+                if (artwork == null) return emptyList()
+                source.getLocationInWindow(sourcePosition)
+                val density = source.resources.displayMetrics.density
+                val slots = host.meloXVisibleIndices.mapNotNull { index ->
+                    val slot = host.navigationSlotForAdapter(index) ?: return@mapNotNull null
+                    if (slot.width <= 0 || slot.height <= 0 ||
+                        generateSequence(slot.parent) { it.parent }.none { it === source }) return@mapNotNull null
+                    Triple(index, slot, labelTop(slot))
+                }
+                val labelledHeight = slots.mapNotNull { it.third }.minOrNull()
+                return slots.mapNotNull { (index, slot, labelTop) ->
+                    val publish = index in host.meloXActionIndices
+                    val image = importedIcon(slot, index == host.meloXSelectedIndex, publish) ?: return@mapNotNull null
+                    val names = if (publish) publishIcons else navigationIcons
+                    val nativeIcons = names.mapNotNull { name ->
+                        val id = slot.biliId(name)
+                        if (id == View.NO_ID) null else slot.findViewById<View>(id)
+                    }.filter { it.isShown && it.alpha > 0f && it.width > 0 && it.height > 0 }
+                    val anchor = nativeIcons.firstOrNull() ?: return@mapNotNull null
+                    // Bitmap skins use the host's 60×45dp fit-center surface, which can also render SVGA.
+                    val skinView = slot.biliId("tab_svg").takeUnless { it == View.NO_ID }?.let { slot.findViewById<View>(it) }
+                    val params = skinView?.layoutParams
+                    val maxWidth = params?.width?.takeIf { it > 0 }?.toFloat() ?: 60f * density
+                    val maxHeight = params?.height?.takeIf { it > 0 }?.toFloat() ?: 45f * density
+                    val regionHeight = labelTop ?: slot.height
+                    val width = minOf(maxWidth, slot.width.toFloat())
+                    val height = minOf(maxHeight, regionHeight.toFloat(), (labelTop ?: labelledHeight ?: slot.height).toFloat())
+                    slot.getLocationInWindow(slotPosition)
+                    anchor.getLocationInWindow(iconPosition)
+                    val left = (iconPosition[0] - slotPosition[0] + (anchor.width - width) / 2f)
+                        .coerceIn(0f, slot.width - width) + slotPosition[0] - sourcePosition[0]
+                    val top = (iconPosition[1] - slotPosition[1] + (anchor.height - height) / 2f)
+                        .coerceIn(0f, regionHeight - height) + slotPosition[1] - sourcePosition[1]
+                    nativeIcons.forEach { view ->
+                        hidden[view] = view.alpha
+                        view.alpha = 0f
+                    }
+                    image to RectF(left, top, left + width, top + height)
+                }
+            }
+
+            private fun drawImportedIcon(canvas: Canvas, image: android.graphics.Bitmap, bounds: RectF) {
+                val scale = minOf(bounds.width() / image.width, bounds.height() / image.height)
+                bounds.inset((bounds.width() - image.width * scale) / 2f, (bounds.height() - image.height * scale) / 2f)
+                canvas.drawBitmap(image, null, bounds, iconPaint)
+            }
+
+            override fun drawProjectedNavigationIcon(canvas: Canvas, slot: View, selected: Boolean,
+                width: Float, height: Float): Boolean {
+                if (artwork == null) return false
+                val publish = hostLayout.meloXActionIndices.any { hostLayout.navigationSlotForAdapter(it) === slot }
+                val image = importedIcon(slot, selected, publish) ?: return false
+                enlargedBounds.set(0f, 0f, width, height)
+                drawImportedIcon(canvas, image, enlargedBounds)
+                return true
+            }
 
             private fun enlargeIcons(source: android.view.ViewGroup, target: android.graphics.Bitmap) {
                 val iconIds = setOf(source.biliId("tab_icon"), source.biliId("tab_image")) - android.view.View.NO_ID
@@ -37,7 +147,7 @@ internal object BilibiliAdapter : TargetAdapter {
                 pending.add(source)
                 while (pending.isNotEmpty()) {
                     val view = pending.removeLast()
-                    if (view is android.widget.ImageView && view.id in iconIds && view.visibility == android.view.View.VISIBLE &&
+                    if (view is android.widget.ImageView && view.id in iconIds && view.visibility == android.view.View.VISIBLE && view.alpha > 0f &&
                         view.width > 0 && view.height > 0) {
                         view.getLocationInWindow(iconPosition)
                         val x = iconPosition[0] - sourcePosition[0]
@@ -46,6 +156,9 @@ internal object BilibiliAdapter : TargetAdapter {
                         if (iconBounds.intersect(0, 0, target.width, target.height)) {
                             val w = iconBounds.width()
                             val h = iconBounds.height()
+                            enlargedBounds.set(iconBounds)
+                            val grow = (BilibiliVisualPolicy.NAVIGATION_ICON_SCALE - 1f) / 2f
+                            enlargedBounds.inset(-w * grow, -h * grow)
                             var scratch = iconScratch
                             if (scratch == null || scratch.width < w || scratch.height < h) {
                                 val scratchWidth = maxOf(w, scratch?.width ?: 0)
@@ -58,9 +171,6 @@ internal object BilibiliAdapter : TargetAdapter {
                             scratchBounds.set(0, 0, w, h)
                             Canvas(scratch).drawBitmap(target, iconBounds, scratchBounds, iconPaint)
                             canvas.drawRect(iconBounds, clearPaint)
-                            enlargedBounds.set(iconBounds)
-                            val grow = (BilibiliVisualPolicy.NAVIGATION_ICON_SCALE - 1f) / 2f
-                            enlargedBounds.inset(-w * grow, -h * grow)
                             canvas.drawBitmap(scratch, scratchBounds, enlargedBounds, iconPaint)
                         }
                     }
@@ -97,6 +207,11 @@ internal object BilibiliAdapter : TargetAdapter {
 
             override fun drawNavigationBackground(canvas: Canvas, frame: AdapterNavigationFrame, source: android.view.ViewGroup?) {
                 renderDark = frame.darkGlass
+                artwork?.navigation?.let { background ->
+                    skinBounds.set(0f, 0f, frame.width.toFloat(), frame.height.toFloat())
+                    canvas.drawBitmap(background, null, skinBounds, skinPaint)
+                    return
+                }
                 val strip = skinStrip(source) ?: return
                 if (strip.width <= 0 || strip.height <= 0 || strip.visibility != android.view.View.VISIBLE) return
                 val saved = canvas.saveLayerAlpha(0f, 0f, frame.width.toFloat(), frame.height.toFloat(),
@@ -115,6 +230,7 @@ internal object BilibiliAdapter : TargetAdapter {
                 val stripAlpha = strip?.alpha
                 val sourceAlpha = source.alpha
                 val labels = mutableListOf<Pair<android.widget.TextView, android.content.res.ColorStateList>>()
+                val hiddenIcons = mutableMapOf<View, Float>()
                 try {
                     if (renderDark ?: resolveAutoDarkMode(source)) {
                         val pending = ArrayDeque<android.view.View>()
@@ -141,16 +257,20 @@ internal object BilibiliAdapter : TargetAdapter {
                     }
                     strip?.alpha = 0f
                     source.alpha = 1f
+                    val imported = importedSnapshotIcons(source, hiddenIcons)
                     target.eraseColor(android.graphics.Color.TRANSPARENT)
-                    source.draw(Canvas(target))
+                    val canvas = Canvas(target)
+                    source.draw(canvas)
                     // Enlarge only captured icon pixels; labels, skin and native
                     // View transforms keep their original metrics and behavior.
                     enlargeIcons(source, target)
+                    imported.forEach { (image, bounds) -> drawImportedIcon(canvas, image, bounds) }
                     if (!loggedLabels && labels.isNotEmpty()) {
                         loggedLabels = true
                         de.robv.android.xposed.XposedBridge.log("[LiquidTab][NavigationTheme] native night labels lifted=${labels.size}")
                     }
                 } finally {
+                    hiddenIcons.forEach { (view, alpha) -> view.alpha = alpha }
                     labels.forEach { (view, colors) -> view.setTextColor(colors) }
                     if (stripAlpha != null) strip.alpha = stripAlpha
                     source.alpha = sourceAlpha
@@ -173,6 +293,9 @@ internal object BilibiliAdapter : TargetAdapter {
 
     const val PUBLISH_INDEX = 2
     const val SHOP_INDEX = 3
+    private val navigationLabels = listOf("tab_text", "tab_comment")
+    private val navigationIcons = listOf("tab_icon", "tab_image", "tab_svg", "bubble_icon", "tab_icon_cover")
+    private val publishIcons = listOf("home_publish_icon") + navigationIcons
     override fun drawNavigation(canvas: Canvas, frame: AdapterNavigationFrame) =
         BilibiliRenderer.draw(canvas, frame)
     override fun hookSignals() = io.github.offlineglass.hook.adapters.bilibili.hookSignals()
@@ -180,6 +303,10 @@ internal object BilibiliAdapter : TargetAdapter {
         lpparam: de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam,
         spec: io.github.offlineglass.targets.TargetSpec,
     ) {
+        runCatching { BilibiliMineThemeEntry.install(lpparam.classLoader) }
+            .onFailure { de.robv.android.xposed.XposedBridge.log("[LiquidTab][Bilibili] local theme entry unavailable: $it") }
+        runCatching { BilibiliSkinExtrasHooks.install(lpparam.classLoader) }
+            .onFailure { de.robv.android.xposed.XposedBridge.log("[LiquidTab][Bilibili] local theme extras unavailable: $it") }
         runCatching { BilibiliPlaybackAdHooks.install() }
             .onFailure { de.robv.android.xposed.XposedBridge.log("[LiquidTab][Bilibili] ad hooks unavailable: $it") }
         // A changed page-specific contract must not abort common navigation hooks.
