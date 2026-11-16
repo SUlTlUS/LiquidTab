@@ -1,7 +1,6 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
 internal object BilibiliVisualPolicy {
-    const val NAVIGATION_ICON_SCALE = 1.16f
     const val LIGHT_FOREGROUND = -13816270 // 0xff2d2e32
     const val DARK_FOREGROUND = -657931 // 0xfff5f5f5
     const val HOME_SECOND_ROW_CAPSULE_HEIGHT_DP = 44f
@@ -100,5 +99,24 @@ internal object BilibiliVisualPolicy {
         if (!textNeedsContrast(color, dark)) return color
         val foreground = if (dark) DARK_FOREGROUND else LIGHT_FOREGROUND
         return (color and -0x1000000) or (foreground and 0xffffff)
+    }
+
+    /**
+     * The rotating home hotword also uses #b0..#e0 neutrals. Those sit above
+     * the dark contrast threshold, so the regular text rule leaves them as a
+     * washed-out gray on the dark glass. Only the home action row's Compose
+     * text uses this narrower fallback; coloured words keep their tint.
+     */
+    fun homeKeywordText(color: Int, dark: Boolean): Int {
+        if (!dark || color ushr 24 == 0) return color
+        val red = color ushr 16 and 255
+        val green = color ushr 8 and 255
+        val blue = color and 255
+        if (maxOf(red, green, blue) - minOf(red, green, blue) > 32) return color
+        val luminance = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+        // Anything short of near-white neutral text becomes unreadable on the
+        // dark glass. The regular rule stops at 155, so cover the whole range.
+        if (luminance >= 244f) return color
+        return (color and -0x1000000) or (DARK_FOREGROUND and 0xffffff)
     }
 }

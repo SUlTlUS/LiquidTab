@@ -28,8 +28,14 @@ internal object BilibiliSkinLibrary {
     private const val CURRENT = "current.txt"
     private const val NAME = "name"
     private const val COVER = "cover"
+    private const val EFFECT_PREVIEW = "effect-preview"
 
-    data class Stored(val name: String, val images: Map<String, ByteArray>, val cover: ByteArray?)
+    data class Stored(
+        val name: String,
+        val images: Map<String, ByteArray>,
+        val cover: ByteArray?,
+        val effectPreview: ByteArray? = null,
+    )
 
     private fun folder(context: Context) = File(context.noBackupFilesDir, DIRECTORY)
 
@@ -54,6 +60,7 @@ internal object BilibiliSkinLibrary {
         cover: String,
         coverBytes: ByteArray?,
         images: Map<String, ByteArray>,
+        effectPreviewBytes: ByteArray? = null,
     ): String {
         require(images.isNotEmpty() && images.keys.all { it in BilibiliLocalSkin.keys }) { "没有可用的皮肤素材" }
         val folder = folder(context).apply { mkdirs() }
@@ -66,6 +73,8 @@ internal object BilibiliSkinLibrary {
             }).use { zip ->
                 zip.write(NAME, name.take(200).toByteArray(Charsets.UTF_8))
                 if (coverBytes != null && coverBytes.isNotEmpty()) zip.write(COVER, coverBytes)
+                if (effectPreviewBytes != null && effectPreviewBytes.isNotEmpty())
+                    zip.write(EFFECT_PREVIEW, effectPreviewBytes)
                 images.forEach { (asset, bytes) -> zip.write(asset, bytes) }
             }
             atomic.finishWrite(output)
@@ -88,12 +97,14 @@ internal object BilibiliSkinLibrary {
     fun load(context: Context, key: String): Stored = ZipInputStream(archive(context, key).inputStream()).use { zip ->
         var name = "本地皮肤"
         var cover: ByteArray? = null
+        var effectPreview: ByteArray? = null
         val images = mutableMapOf<String, ByteArray>()
         var entry = zip.nextEntry
         while (entry != null) {
             when (val asset = entry.name) {
                 NAME -> name = BilibiliLocalSkin.readBounded(zip, 800).toString(Charsets.UTF_8)
                 COVER -> cover = BilibiliLocalSkin.readBounded(zip, MAX_COVER_DOWNLOAD_BYTES)
+                EFFECT_PREVIEW -> effectPreview = BilibiliLocalSkin.readBounded(zip, MAX_COVER_DOWNLOAD_BYTES)
                 in BilibiliLocalSkin.keys -> images[asset] =
                     BilibiliLocalSkin.readBounded(zip, BilibiliLocalSkin.MAX_IMAGE_BYTES)
                 else -> error("Unexpected skin entry")
@@ -101,7 +112,7 @@ internal object BilibiliSkinLibrary {
             entry = zip.nextEntry
         }
         require(images.isNotEmpty()) { "皮肤素材已损坏" }
-        Stored(name, images, cover)
+        Stored(name, images, cover, effectPreview)
     }
 
     @Synchronized
@@ -147,7 +158,7 @@ internal object BilibiliSkinLibrary {
 
     /** Small on-disk cache so reopening the theme page does not re-download every poster. */
     fun cachedCover(context: Context, address: String): ByteArray? = runCatching {
-        File(context.noBackupFilesDir, "$CACHE_DIRECTORY/${BilibiliCoverUrls.cacheKey(address)}")
+        File(context.noBackupFilesDir, "$CACHE_DIRECTORY/v2-${BilibiliCoverUrls.cacheKey(address)}")
             .takeIf(File::isFile)?.readBytes()?.takeIf { it.isNotEmpty() && it.size <= MAX_COVER_BYTES }
     }.getOrNull()
 
@@ -155,7 +166,7 @@ internal object BilibiliSkinLibrary {
         if (bytes.isEmpty() || bytes.size > MAX_COVER_BYTES) return
         runCatching {
             val folder = File(context.noBackupFilesDir, CACHE_DIRECTORY).apply { mkdirs() }
-            File(folder, BilibiliCoverUrls.cacheKey(address)).writeBytes(bytes)
+            File(folder, "v2-${BilibiliCoverUrls.cacheKey(address)}").writeBytes(bytes)
             folder.listFiles()?.sortedByDescending { it.lastModified() }?.drop(MAX_CACHED_COVERS)
                 ?.forEach { it.delete() }
         }

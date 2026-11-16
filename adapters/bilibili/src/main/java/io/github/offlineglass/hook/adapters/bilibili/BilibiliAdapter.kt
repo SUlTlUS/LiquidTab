@@ -2,9 +2,11 @@ package io.github.offlineglass.hook.adapters.bilibili
 
 import android.graphics.Canvas
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import java.util.WeakHashMap
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.TargetAdapter
@@ -13,7 +15,7 @@ import io.github.offlineglass.hook.adapters.TargetAdapter
 internal object BilibiliAdapter : TargetAdapter {
     override val key = "bilibili"
     override val preserveMeloXNativeSlotContent = true
-    override val nativeIconScale = BilibiliVisualPolicy.NAVIGATION_ICON_SCALE
+    override val nativeIconScale: Float get() = BilibiliLocalSkin.iconScale()
     // Project the live native row so paid/theme skins keep their artwork,
     // selected colors, animation and badges instead of our static icon paths.
     override val ownsNavigationDrawing = false
@@ -38,6 +40,12 @@ internal object BilibiliAdapter : TargetAdapter {
             private var artwork: BilibiliLocalSkin.Artwork? = null
             private var artworkSelection = -1
             private var partsRevision = -1
+            private var currentIconScale = BilibiliSkinPartsStore.DEFAULT_ICON_SCALE
+            // Keep native TextView metrics; scaling the View instead of changing
+            // setTextSize avoids forcing layout during a navigation screenshot.
+            private val originalLabelTransforms = WeakHashMap<TextView, FloatArray>()
+            private var lastLabelSource: ViewGroup? = null
+            private var lastLabelSyncAt = 0L
             private val skinBounds = android.graphics.RectF()
             private val skinPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply { alpha = 96 }
 
@@ -49,13 +57,65 @@ internal object BilibiliAdapter : TargetAdapter {
                 // the Artwork instance, so the cached snapshot needs its own cue.
                 BilibiliLocalSkin.partEnabled(BilibiliSkinParts.NAVIGATION)
                 val revision = BilibiliLocalSkin.partsRevision
+                BilibiliLocalSkin.refreshSettingsAsync(host.context)
+                val iconScale = BilibiliLocalSkin.iconScale()
+                val scaleChanged = iconScale != currentIconScale
+                if (scaleChanged) currentIconScale = iconScale
+                val now = SystemClock.uptimeMillis()
+                val source = hostLayout.navigationSource
+                val labelsChanged = if (scaleChanged || source !== lastLabelSource ||
+                    now - lastLabelSyncAt >= 500L) {
+                    lastLabelSource = source
+                    lastLabelSyncAt = now
+                    syncNavigationLabels()
+                } else false
                 if (artwork !== current || current != null && artworkSelection != selection ||
-                    revision != partsRevision) {
+                    revision != partsRevision || scaleChanged || labelsChanged) {
                     artwork = current
                     artworkSelection = selection
                     partsRevision = revision
                     hostLayout.invalidateNavigationSnapshot()
                 }
+            }
+
+            private fun syncNavigationLabels(): Boolean {
+                // Enlarged icons consume more of the native icon/label gap.
+                // Make labels proportionally smaller and anchor them at the
+                // bottom: the top edge moves down as glyphs get larger.
+                val delta = currentIconScale - BilibiliSkinPartsStore.DEFAULT_ICON_SCALE
+                val textScale = (1f - delta * .5f).coerceIn(.78f, 1.18f)
+                var changed = false
+                for (index in hostLayout.meloXVisibleIndices) {
+                    val slot = hostLayout.navigationSlotForAdapter(index) ?: continue
+                    for (name in navigationLabels) {
+                        val id = slot.biliId(name)
+                        val label = if (id == View.NO_ID) null else slot.findViewById<View>(id) as? TextView
+                        if (label == null || !label.isAttachedToWindow || label.width <= 0 || label.height <= 0) continue
+                        val original = originalLabelTransforms.getOrPut(label) {
+                            floatArrayOf(label.scaleX, label.scaleY, label.pivotX,
+                                label.pivotY, label.translationY)
+                        }
+                        val normalSize = textScale == 1f
+                        val targetX = original[0] * textScale
+                        val targetY = original[1] * textScale
+                        val pivotX = if (normalSize) original[2] else label.width / 2f
+                        val pivotY = if (normalSize) original[3] else label.height.toFloat()
+                        // A small vertical adjustment follows the icon size
+                        // while the bottom-anchored shrink preserves label room.
+                        val offsetY = original[4] + delta * 2f * slot.resources.displayMetrics.density
+                        if (label.scaleX != targetX || label.scaleY != targetY ||
+                            label.pivotX != pivotX || label.pivotY != pivotY ||
+                            label.translationY != offsetY) {
+                            label.pivotX = pivotX
+                            label.pivotY = pivotY
+                            label.scaleX = targetX
+                            label.scaleY = targetY
+                            label.translationY = offsetY
+                            changed = true
+                        }
+                    }
+                }
+                return changed
             }
 
             // The dynamic asset keys hold the publish button artwork, so the
@@ -74,13 +134,6 @@ internal object BilibiliAdapter : TargetAdapter {
                 return skin.icon(tab, selected) ?: skin.icon(tab, false)
             }
 
-            private fun labelTop(slot: View): Int? {
-                val label = navigationLabel(slot)?.takeIf { it.isShown && it.height > 0 } ?: return null
-                slot.getLocationInWindow(slotPosition)
-                label.getLocationInWindow(iconPosition)
-                return (iconPosition[1] - slotPosition[1]).takeIf { it in 1..slot.height }
-            }
-
             private fun importedSnapshotIcons(source: ViewGroup, hidden: MutableMap<View, Float>): List<Pair<android.graphics.Bitmap, RectF>> {
                 if (artwork == null) return emptyList()
                 source.getLocationInWindow(sourcePosition)
@@ -89,10 +142,9 @@ internal object BilibiliAdapter : TargetAdapter {
                     val slot = host.navigationSlotForAdapter(index) ?: return@mapNotNull null
                     if (slot.width <= 0 || slot.height <= 0 ||
                         generateSequence(slot.parent) { it.parent }.none { it === source }) return@mapNotNull null
-                    Triple(index, slot, labelTop(slot))
+                    index to slot
                 }
-                val labelledHeight = slots.mapNotNull { it.third }.minOrNull()
-                return slots.mapNotNull { (index, slot, labelTop) ->
+                return slots.mapNotNull { (index, slot) ->
                     val publish = index in host.meloXActionIndices
                     val image = importedIcon(slot, index == host.meloXSelectedIndex, publish) ?: return@mapNotNull null
                     val names = if (publish) publishIcons else navigationIcons
@@ -101,20 +153,23 @@ internal object BilibiliAdapter : TargetAdapter {
                         if (id == View.NO_ID) null else slot.findViewById<View>(id)
                     }.filter { it.isShown && it.alpha > 0f && it.width > 0 && it.height > 0 }
                     val anchor = nativeIcons.firstOrNull() ?: return@mapNotNull null
-                    // Bitmap skins use the host's 60×45dp fit-center surface, which can also render SVGA.
+                    // Fit the asset once to the native icon surface, then apply the
+                    // user's scale to the fitted glyph itself. Do not cap it at the
+                    // slot or label bounds: those caps made values above the default
+                    // visually stop growing.
                     val skinView = slot.biliId("tab_svg").takeUnless { it == View.NO_ID }?.let { slot.findViewById<View>(it) }
                     val params = skinView?.layoutParams
                     val maxWidth = params?.width?.takeIf { it > 0 }?.toFloat() ?: 60f * density
                     val maxHeight = params?.height?.takeIf { it > 0 }?.toFloat() ?: 45f * density
-                    val regionHeight = labelTop ?: slot.height
-                    val width = minOf(maxWidth, slot.width.toFloat())
-                    val height = minOf(maxHeight, regionHeight.toFloat(), (labelTop ?: labelledHeight ?: slot.height).toFloat())
+                    val fit = minOf(maxWidth / image.width, maxHeight / image.height)
+                    val width = image.width * fit * currentIconScale
+                    val height = image.height * fit * currentIconScale
                     slot.getLocationInWindow(slotPosition)
                     anchor.getLocationInWindow(iconPosition)
-                    val left = (iconPosition[0] - slotPosition[0] + (anchor.width - width) / 2f)
-                        .coerceIn(0f, slot.width - width) + slotPosition[0] - sourcePosition[0]
-                    val top = (iconPosition[1] - slotPosition[1] + (anchor.height - height) / 2f)
-                        .coerceIn(0f, regionHeight - height) + slotPosition[1] - sourcePosition[1]
+                    val centerX = iconPosition[0] - slotPosition[0] + anchor.width / 2f
+                    val centerY = iconPosition[1] - slotPosition[1] + anchor.height / 2f
+                    val left = centerX - width / 2f + slotPosition[0] - sourcePosition[0]
+                    val top = centerY - height / 2f + slotPosition[1] - sourcePosition[1]
                     nativeIcons.forEach { view ->
                         hidden[view] = view.alpha
                         view.alpha = 0f
@@ -134,21 +189,43 @@ internal object BilibiliAdapter : TargetAdapter {
                 if (artwork == null) return false
                 val publish = hostLayout.meloXActionIndices.any { hostLayout.navigationSlotForAdapter(it) === slot }
                 val image = importedIcon(slot, selected, publish) ?: return false
+                // drawMeloXIcon already applies nativeIconScale around the
+                // icon canvas; applying it here again would double-scale skins.
                 enlargedBounds.set(0f, 0f, width, height)
                 drawImportedIcon(canvas, image, enlargedBounds)
                 return true
             }
 
-            private fun enlargeIcons(source: android.view.ViewGroup, target: android.graphics.Bitmap) {
-                val iconIds = setOf(source.biliId("tab_icon"), source.biliId("tab_image")) - android.view.View.NO_ID
+            private fun hasVisibleIconDescendant(group: ViewGroup, iconIds: Set<Int>): Boolean {
+                val pending = ArrayDeque<View>()
+                for (index in 0 until group.childCount) pending.addLast(group.getChildAt(index))
+                while (pending.isNotEmpty()) {
+                    val child = pending.removeLast()
+                    if (child.id in iconIds && child.visibility == View.VISIBLE && child.alpha > 0f &&
+                        child.width > 0 && child.height > 0) return true
+                    if (child is ViewGroup) {
+                        for (index in 0 until child.childCount) pending.addLast(child.getChildAt(index))
+                    }
+                }
+                return false
+            }
+
+            private fun enlargeIcons(source: ViewGroup, target: android.graphics.Bitmap) {
+                val iconIds = (navigationIcons + "home_publish_icon")
+                    .map { source.biliId(it) }.filter { it != View.NO_ID }.toSet()
+                if (iconIds.isEmpty() || currentIconScale == 1f) return
                 source.getLocationInWindow(sourcePosition)
                 val canvas = Canvas(target)
-                val pending = ArrayDeque<android.view.View>()
+                val pending = ArrayDeque<View>()
                 pending.add(source)
                 while (pending.isNotEmpty()) {
                     val view = pending.removeLast()
-                    if (view is android.widget.ImageView && view.id in iconIds && view.visibility == android.view.View.VISIBLE && view.alpha > 0f &&
-                        view.width > 0 && view.height > 0) {
+                    val isIconSurface = view !== source && view.id in iconIds &&
+                        view !is android.widget.TextView &&
+                        view.visibility == View.VISIBLE && view.alpha > 0f &&
+                        view.width > 0 && view.height > 0 &&
+                        (view !is ViewGroup || !hasVisibleIconDescendant(view, iconIds))
+                    if (isIconSurface) {
                         view.getLocationInWindow(iconPosition)
                         val x = iconPosition[0] - sourcePosition[0]
                         val y = iconPosition[1] - sourcePosition[1]
@@ -157,7 +234,7 @@ internal object BilibiliAdapter : TargetAdapter {
                             val w = iconBounds.width()
                             val h = iconBounds.height()
                             enlargedBounds.set(iconBounds)
-                            val grow = (BilibiliVisualPolicy.NAVIGATION_ICON_SCALE - 1f) / 2f
+                            val grow = (currentIconScale - 1f) / 2f
                             enlargedBounds.inset(-w * grow, -h * grow)
                             var scratch = iconScratch
                             if (scratch == null || scratch.width < w || scratch.height < h) {
@@ -174,7 +251,7 @@ internal object BilibiliAdapter : TargetAdapter {
                             canvas.drawBitmap(scratch, scratchBounds, enlargedBounds, iconPaint)
                         }
                     }
-                    if (view is android.view.ViewGroup) for (index in 0 until view.childCount) pending.add(view.getChildAt(index))
+                    if (view is ViewGroup) for (index in 0 until view.childCount) pending.add(view.getChildAt(index))
                 }
             }
 
@@ -283,7 +360,7 @@ internal object BilibiliAdapter : TargetAdapter {
     override val sceneVisibilityAnimation = true
     override val drawsNavigationInOptics = true
     override val accentColor: Int = 0xFFFB7299.toInt()
-    override val sourceIconScale = 1.15f
+    override val sourceIconScale: Float get() = BilibiliLocalSkin.iconScale()
     override val sourceTextTranslationDp = 4f
     override val sourceIconTranslationDp = 0f
     override val snapIndicatorToSelectionOnRebind = true
@@ -308,7 +385,6 @@ internal object BilibiliAdapter : TargetAdapter {
         runCatching { BilibiliSkinExtrasHooks.install(lpparam.classLoader) }
             .onFailure { de.robv.android.xposed.XposedBridge.log("[LiquidTab][Bilibili] local theme extras unavailable: $it") }
         runCatching { BilibiliPlaybackAdHooks.install() }
-            .onFailure { de.robv.android.xposed.XposedBridge.log("[LiquidTab][Bilibili] ad hooks unavailable: $it") }
         // A changed page-specific contract must not abort common navigation hooks.
         runCatching { BilibiliTopBarHooks.install(lpparam) }
             .onFailure {

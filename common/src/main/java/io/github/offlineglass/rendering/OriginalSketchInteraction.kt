@@ -85,8 +85,6 @@ internal class OriginalSketchInteraction(
                 // executes the original gesture/Animatable/graphicsLayer code.
                 Box(Modifier.fillMaxSize().graphicsLayer {
                     applyOriginalSketchButtonMotion(highlight)
-                    if (BuildConfig.DEBUG) android.util.Log.d("LiquidTabSketchMotion",
-                        "press=${highlight.pressProgress} sx=$scaleX sy=$scaleY dx=$translationX dy=$translationY")
                     onFrame(highlight.pressProgress, highlight.offset.x, highlight.offset.y,
                         scaleX, scaleY, translationX, translationY)
                 }.then(highlight.gestureModifier))
@@ -114,9 +112,11 @@ internal class OriginalSketchInteraction(
         target.getLocationOnScreen(screen)
         val x = event.rawX - screen[0]
         val y = event.rawY - screen[1]
-        if (BuildConfig.DEBUG && event.actionMasked == MotionEvent.ACTION_DOWN)
-            android.util.Log.d("LiquidTabSketchMotion", "down=($x,$y) bounds=$box host=(${host.left},${host.top},${host.width},${host.height})")
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            // If the host cancelled a prior native stream without delivering
+            // its UP, finish that Sketch gesture before starting a new one.
+            // Otherwise the pointer-input coroutine can stay in drag mode.
+            if (receiving) cancel()
             if (!box.contains(x.toInt(), y.toInt())) return
             receiving = true
             onBegin(x, y)
@@ -128,7 +128,9 @@ internal class OriginalSketchInteraction(
                 event.rawY - event.y - screen[1] - box.top)
             host.dispatchTouchEvent(local)
         } finally { local.recycle() }
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        if (event.actionMasked == MotionEvent.ACTION_UP ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL ||
+            event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
             receiving = false
             onEnd()
         }

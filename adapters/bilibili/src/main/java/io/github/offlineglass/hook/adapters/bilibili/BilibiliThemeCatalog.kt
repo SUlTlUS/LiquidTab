@@ -107,6 +107,14 @@ internal object BilibiliThemeCatalog {
         get(BilibiliCoverUrls.checked(address), BilibiliLocalSkin.MAX_IMAGE_BYTES)
     }
 
+    /** Best-effort detail previews: one broken CDN asset must not hide the others. */
+    fun previewImages(theme: Theme): Map<String, ByteArray> = theme.images.mapNotNull { (asset, address) ->
+        runCatching {
+            get(BilibiliCoverUrls.checked(address), BilibiliLocalSkin.MAX_IMAGE_BYTES)
+                .takeIf(BilibiliSkinLibrary::hasImage)
+        }.getOrNull()?.let { asset to it }
+    }.toMap()
+
     /**
      * Download the optional components. The mine-page animation is only shipped
      * inside the official package archive (its upos:// URL is not directly

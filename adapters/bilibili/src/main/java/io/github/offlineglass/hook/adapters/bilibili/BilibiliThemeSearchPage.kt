@@ -5,23 +5,13 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.Bundle
-import android.text.InputType
 import android.util.LruCache
-import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.BaseAdapter
-import android.widget.Button
-import android.widget.EditText
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ListView
-import android.widget.TextView
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,20 +21,22 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pageTheme(activity)) {
-    private val owner = activity.applicationContext
+internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host, pageTheme(host)) {
+    private val owner = host.applicationContext
+    private val sketchHost by lazy { BilibiliThemeSketchHost(host) }
+    private val sketchState = mutableStateOf(BilibiliThemeSketchState())
+    private val sketchCovers = mutableStateMapOf<String, ImageBitmap>()
+    private val showingPartsPage = mutableStateOf(false)
+    private val partsEnabled = mutableStateMapOf<String, Boolean>()
+    private val partsIconScale = androidx.compose.runtime.mutableFloatStateOf(1f)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val input = EditText(context)
-    private val searchRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-    private val searchButton = Button(context)
-    private val searchTab = Button(context)
-    private val downloadedTab = Button(context)
-    private val moreButton = Button(context)
-    private val clearButton = Button(context)
-    private val partsButton = Button(context)
-    private val status = TextView(context)
-    private val list = ListView(context)
-    private val adapter = CoverAdapter(mutableListOf())
+    private val rows = mutableListOf<Row>()
+    private val keywordInput = mutableStateOf("")
+    private var statusText = ""
+        set(value) {
+            field = value
+            publishSketch()
+        }
     private val results = mutableListOf<BilibiliThemeCatalog.Result>()
     private val downloads = mutableListOf<BilibiliSkinIndex.Entry>()
     private val inFlight = HashSet<String>()
@@ -56,6 +48,7 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
     private var page = 0
     private var hasMore = false
     private var busy = false
+    private var openingPartsPage = false
     private var downloadedMode = false
 
     private data class Row(
@@ -70,55 +63,57 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(TextView(context).apply { text = "主题皮肤"; textSize = 22f }, weighted())
-        header.addView(Button(context).apply { text = "关闭"; setOnClickListener { dismiss() } })
-        root.addView(header)
-        val tabs = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        tabs.addView(searchTab.apply { text = "在线搜索"; setOnClickListener { openSearch() } }, weighted())
-        tabs.addView(downloadedTab.apply { text = "已下载"; setOnClickListener { openDownloads() } }, weighted())
-        root.addView(tabs)
-        root.addView(partsButton.apply {
-            text = partsLabel()
-            setOnClickListener { openPartsDialog() }
-        })
-        input.apply {
-            hint = "搜索主题名称"
-            inputType = InputType.TYPE_CLASS_TEXT
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setSingleLine(true)
-            setOnEditorActionListener { _, action, _ ->
-                if (action != EditorInfo.IME_ACTION_SEARCH) false else { search(false); true }
+        statusText = currentSkin()
+        val root = sketchHost.view
+        sketchHost.setContent {
+            val dark = host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES
+            if (showingPartsPage.value) {
+                BilibiliThemeSketchPartsScreen(
+                    dark = dark,
+                    enabled = partsEnabled,
+                    iconScale = partsIconScale.floatValue,
+                    onIconScaleChange = { partsIconScale.floatValue = it },
+                    onToggle = { key, value -> partsEnabled[key] = value },
+                    onBack = { showingPartsPage.value = false },
+                    onApply = {
+                        val selected = partsEnabled.filterValues { it }.keys.toSet()
+                        val iconScale = partsIconScale.floatValue
+                        showingPartsPage.value = false
+                        applyParts(selected, iconScale)
+                    },
+                    onEnableAll = {
+                        BilibiliSkinParts.ORDER.forEach { partsEnabled[it] = true }
+                    },
+                )
+            } else {
+                BilibiliThemeSketchScreen(
+                    dark = dark,
+                    state = sketchState.value,
+                    images = sketchCovers,
+                    keyword = keywordInput.value,
+                    onClose = ::dismiss,
+                    onSearchTab = ::openSearch,
+                    onDownloadedTab = { openDownloads() },
+                    onKeyword = { keywordInput.value = it },
+                    onSearch = { search(false) },
+                    onOpenRow = { index ->
+                        if (!busy) {
+                            if (downloadedMode) downloads.getOrNull(index)?.let(::showLocalDetails)
+                            else results.getOrNull(index)?.let(::select)
+                        }
+                    },
+                    onDeleteRow = { index ->
+                        if (downloadedMode && !busy) downloads.getOrNull(index)?.let(::confirmRemove)
+                    },
+                    onLoadCover = ::loadSketchCover,
+                    onMore = { search(true) },
+                    onParts = ::openPartsPage,
+                    onClear = { clearSkin() },
+                    onImport = ::pickImport,
+                    onExport = ::exportCurrent,
+                )
             }
-        }
-        searchRow.addView(input, weighted())
-        searchRow.addView(searchButton.apply { text = "搜索"; setOnClickListener { search(false) } })
-        root.addView(searchRow)
-        root.addView(status.apply { setPadding(0, dp(8), 0, dp(8)); text = currentSkin() })
-        list.adapter = adapter
-        list.setOnItemClickListener { _, _, index, _ ->
-            if (busy) return@setOnItemClickListener
-            if (downloadedMode) downloads.getOrNull(index)?.let(::applyLocal)
-            else results.getOrNull(index)?.let(::select)
-        }
-        list.setOnItemLongClickListener { _, _, index, _ ->
-            if (!downloadedMode || busy) false else {
-                downloads.getOrNull(index)?.let(::confirmRemove)
-                true
-            }
-        }
-        root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        val footer = LinearLayout(context).apply { gravity = Gravity.END }
-        footer.addView(clearButton.apply { text = "恢复默认"; setOnClickListener { clearSkin() } })
-        footer.addView(moreButton.apply { text = "加载更多"; setOnClickListener { search(true) } })
-        root.addView(footer)
-        root.isFocusableInTouchMode = true
-        root.requestFocus()
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            view.setPadding(safe.left + dp(16), safe.top + dp(8), safe.right + dp(16), safe.bottom + dp(8))
-            insets
         }
         setContentView(root)
         window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -130,8 +125,67 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
     }
 
     override fun onStop() {
+        BilibiliThemeDocuments.cancel(host)
         scope.cancel()
+        sketchHost.release()
         super.onStop()
+    }
+
+    /** An observed snapshot drives Sketch composables without making skin I/O composable. */
+    private fun publishSketch() {
+        val current = BilibiliSkinLibrary.current(owner)
+        sketchState.value = BilibiliThemeSketchState(
+            rows = rows.map {
+                BilibiliThemeSketchRow(it.name, it.badge, coverTag(it),
+                    it.key.isNotBlank() && it.key == current)
+            },
+            downloaded = downloadedMode,
+            downloadCount = downloads.size,
+            status = statusText,
+            busy = busy,
+            hasMore = hasMore,
+            currentAvailable = current != null,
+        )
+    }
+
+    private fun loadSketchCover(index: Int) {
+        val row = rows.getOrNull(index) ?: return
+        val tag = coverTag(row)
+        covers.get(tag)?.let {
+            sketchCovers[tag] = it.asImageBitmap()
+            return
+        }
+        if (tag in sketchCovers || failed.contains(tag) || !inFlight.add(tag)) return
+        scope.launch {
+            try {
+                val bitmap = withContext(Dispatchers.IO) {
+                    runCatching { coverBitmap(row) }.getOrNull()
+                }
+                if (bitmap == null) failed.add(tag)
+                else {
+                    covers.put(tag, bitmap)
+                    sketchCovers[tag] = bitmap.asImageBitmap()
+                }
+                // An older installed skin may contain the former 360x240 cropped
+                // cover. Refresh from the original-ratio CDN URL, without
+                // blocking the offline thumbnail or replacing its artwork.
+                val address = row.cover?.takeIf { row.localCover && it.isNotBlank() }
+                if (address != null) {
+                    val refreshed = withContext(Dispatchers.IO) {
+                        if (BilibiliSkinLibrary.cachedCover(owner, address) == null)
+                            cachedOrDownload(address)?.let(BilibiliSkinLibrary::decodeCover)
+                        else null
+                    }
+                    if (refreshed != null) {
+                        failed.remove(tag)
+                        covers.put(tag, refreshed)
+                        sketchCovers[tag] = refreshed.asImageBitmap()
+                    }
+                }
+            } finally {
+                inFlight.remove(tag)
+            }
+        }
     }
 
     private fun loadDownloads() = scope.launch {
@@ -144,12 +198,13 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
         downloads.addAll(found)
         updateTabs()
         if (downloadedMode) refreshRows()
+        publishSketch()
     }
 
     private fun openSearch() {
         downloadedMode = false
         refreshRows()
-        status.text = if (results.isEmpty()) currentSkin() else "选择主题以查看并应用皮肤"
+        statusText = if (results.isEmpty()) currentSkin() else "选择主题以查看并应用皮肤"
         updateControls()
     }
 
@@ -162,15 +217,13 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
         downloadedMode = true
         updateTabs()
         refreshRows()
-        status.text = if (downloads.isEmpty()) "还没有下载过主题，先在在线搜索里下载一套"
-            else "已下载 ${downloads.size} 套 · 点击应用，长按删除"
+        statusText = if (downloads.isEmpty()) "还没有下载过主题，先在在线搜索里下载一套"
+            else "已下载 ${downloads.size} 套 · 点击查看详情，长按删除"
     }
 
     private fun search(append: Boolean) {
-        val keyword = if (append) query else input.text.toString().trim()
+        val keyword = if (append) query else keywordInput.value.trim()
         if (busy || keyword.isEmpty() || append && !hasMore) return
-        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(input.windowToken, 0)
-        input.clearFocus()
         val nextPage = if (append) page + 1 else 1
         run("正在搜索…") {
             val found = withContext(Dispatchers.IO) { BilibiliThemeCatalog.search(keyword, nextPage) }
@@ -180,14 +233,14 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
             page = nextPage
             hasMore = found.hasMore
             refreshRows()
-            status.text = if (results.isEmpty()) "没有找到匹配的主题" else "选择主题以查看并应用皮肤"
+            statusText = if (results.isEmpty()) "没有找到匹配的主题" else "选择主题以查看并应用皮肤"
         }
     }
 
     private fun select(result: BilibiliThemeCatalog.Result) = run("正在读取主题…") {
         val skins = withContext(Dispatchers.IO) { BilibiliThemeCatalog.themes(result) }
         if (skins.isEmpty()) {
-            status.text = "此主题没有可应用的皮肤素材"
+            statusText = "此主题没有可应用的皮肤素材"
             return@run
         }
         val rows = skins.map {
@@ -195,30 +248,247 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
             Row("", it.name, it.cover, result.cover, false,
                 "${it.images.size} 项素材" + if (extras > 0) " · $extras 项扩展" else "")
         }
-        AlertDialog.Builder(context).setTitle("选择皮肤")
-            .setAdapter(CoverAdapter(rows.toMutableList())) { _, index -> applySkin(result, skins[index]) }
-            .setNegativeButton("取消", null).show()
-        status.text = currentSkin()
+        if (skins.size == 1) showRemoteDetails(result, skins.first())
+        else {
+            val choices = rows.map { BilibiliThemeSketchRow(it.name, it.badge, coverTag(it), false) }
+            BilibiliThemeVersionsPage(host, result.name, choices,
+                cover = { index -> rows.getOrNull(index)?.let(::coverBitmap) },
+                onChoose = { index -> skins.getOrNull(index)?.let { showRemoteDetails(result, it) } }).show()
+        }
+        statusText = currentSkin()
+    }
+
+    private fun showRemoteDetails(result: BilibiliThemeCatalog.Result, theme: BilibiliThemeCatalog.Theme) {
+        val count = theme.extras.keys.count { it in BilibiliThemeExtras.ASSETS }
+        val details = listOf("基础皮肤素材 · ${theme.images.size} 项", "扩展素材 · $count 项") +
+            featureLines(theme.images.keys, theme.extras.keys) + "应用后可离线切换"
+        val detail = BilibiliThemeDetailPage(host, theme.name, result.name, details,
+            "下载并应用", { applySkin(result, theme) })
+        detail.show()
+        loadDetailCover(detail, Row("", theme.name, result.cover,
+            theme.cover.takeIf { result.cover.isBlank() }, false, ""))
+        loadDetailEffectPreview(detail, theme.cover, result.cover)
+        loadRemoteMaterials(detail, theme)
+    }
+
+    private fun showLocalDetails(entry: BilibiliSkinIndex.Entry) = run("正在读取皮肤详情…") {
+        val stored = withContext(Dispatchers.IO) { BilibiliSkinLibrary.load(owner, entry.key) }
+        val current = BilibiliSkinLibrary.current(owner) == entry.key
+        val extraBytes = withContext(Dispatchers.IO) {
+            BilibiliThemeExtras.ASSETS.mapNotNull { asset ->
+                BilibiliSkinExtrasStore.bytes(owner, entry.key, asset)?.let { asset to it }
+            }.toMap()
+        }
+        val extraKeys = extraBytes.keys
+        val extraCount = extraBytes.size
+        val details = listOf(if (current) "状态 · 正在使用" else "状态 · 已下载",
+            "基础皮肤素材 · ${stored.images.size} 项", "扩展素材 · $extraCount 项") +
+            featureLines(stored.images.keys, extraKeys) + "已保存到本机，可离线应用"
+        val detail = BilibiliThemeDetailPage(host, entry.name, entry.group, details,
+            if (current) "重新应用" else "应用皮肤", { applyLocal(entry) },
+            { exportLocal(entry) }, { confirmRemove(entry) })
+        val storedCover = withContext(Dispatchers.IO) {
+            stored.cover?.let(BilibiliSkinLibrary::decodeCover)
+        }
+        detail.setCover(storedCover)
+        stored.effectPreview?.let(BilibiliSkinLibrary::decodeCover)?.let(detail::setEffectPreview)
+        val materials = withContext(Dispatchers.IO) {
+            buildDetailMaterials(
+                imageBytes = stored.images,
+                extraBytes = extraBytes,
+                declaredImageKeys = stored.images.keys,
+                declaredExtraKeys = extraKeys,
+            )
+        }
+        detail.setMaterials(materials)
+        detail.finishPreviewLoading()
+        detail.show()
+        // Prefer the original CDN poster; older local archives may contain a
+        // legacy cropped thumbnail. Stored artwork remains the offline fallback.
+        loadDetailCover(detail, Row(entry.key, entry.name, entry.cover, null, true, ""))
+    }
+
+    private fun featureLines(images: Set<String>, extras: Set<String>): List<String> =
+        BilibiliSkinParts.ORDER.map { part ->
+            val available = when (part) {
+                BilibiliSkinParts.HEADER -> images.any { it.startsWith("head_") }
+                BilibiliSkinParts.NAVIGATION -> images.any { it.startsWith("tail_") }
+                BilibiliSkinParts.MINE_STATIC -> extras.any { BilibiliSkinParts.partFor(it) == part } ||
+                    images.any { it == "head_bg" || it == "head_tab_bg" }
+                else -> extras.any { BilibiliSkinParts.partFor(it) == part } ||
+                    part == BilibiliSkinParts.MINE_VIDEO && BilibiliThemeExtras.PACKAGE in extras
+            }
+            "${if (available) "✓" else "—"} ${BilibiliSkinParts.LABELS.getValue(part)}"
+        }
+
+    private fun loadDetailCover(detail: BilibiliThemeDetailPage, row: Row) {
+        val tag = coverTag(row)
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                val original = listOfNotNull(row.cover, row.fallback)
+                    .filter(String::isNotBlank)
+                    .firstNotNullOfOrNull { address ->
+                        runCatching {
+                            BilibiliSkinLibrary.decodeCover(BilibiliThemeCatalog.cover(address))
+                        }.getOrNull()
+                    }
+                original ?: runCatching { coverBitmap(row) }.getOrNull()
+            }
+            if (bitmap != null) {
+                covers.put(tag, bitmap)
+                if (detail.isShowing) detail.setCover(bitmap)
+            }
+        }
+    }
+
+    private fun loadDetailEffectPreview(
+        detail: BilibiliThemeDetailPage,
+        previewUrl: String,
+        posterUrl: String,
+    ) {
+        if (previewUrl.isBlank() || posterUrl.isBlank()) return
+        val sameArtwork = runCatching {
+            BilibiliCoverUrls.plain(BilibiliCoverUrls.normalize(previewUrl)) ==
+                BilibiliCoverUrls.plain(BilibiliCoverUrls.normalize(posterUrl))
+        }.getOrDefault(previewUrl == posterUrl)
+        if (sameArtwork) return
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    BilibiliSkinLibrary.decodeCover(BilibiliThemeCatalog.cover(previewUrl))
+                }.getOrNull()
+            }
+            if (detail.isShowing) detail.setEffectPreview(bitmap)
+        }
+    }
+
+    private fun loadRemoteMaterials(detail: BilibiliThemeDetailPage, theme: BilibiliThemeCatalog.Theme) {
+        scope.launch {
+            try {
+                val materials = withContext(Dispatchers.IO) {
+                    val images = BilibiliThemeCatalog.previewImages(theme)
+                    val extras = BilibiliThemeCatalog.downloadExtras(theme)
+                    buildDetailMaterials(
+                        imageBytes = images,
+                        extraBytes = extras,
+                        declaredImageKeys = theme.images.keys,
+                        declaredExtraKeys = theme.extras.keys,
+                        packageAvailable = BilibiliThemeExtras.PACKAGE in theme.extras,
+                    )
+                }
+                if (detail.isShowing) detail.setMaterials(materials)
+            } finally {
+                if (detail.isShowing) detail.finishPreviewLoading()
+            }
+        }
+    }
+
+    /** Convert every available image and binary component into a visible detail item. */
+    private fun buildDetailMaterials(
+        imageBytes: Map<String, ByteArray>,
+        extraBytes: Map<String, ByteArray>,
+        declaredImageKeys: Set<String>,
+        declaredExtraKeys: Set<String>,
+        packageAvailable: Boolean = false,
+    ): List<BilibiliThemeSketchMaterial> = buildList {
+        val imageKeys = BilibiliLocalSkin.keys.filter {
+            it in declaredImageKeys || imageBytes.containsKey(it)
+        }
+        imageKeys.forEach { key ->
+            add(createDetailMaterial(key, imageBytes[key], isExtra = false))
+        }
+        val extraKeys = BilibiliThemeExtras.ASSETS.filter {
+            it in declaredExtraKeys || extraBytes.containsKey(it)
+        }
+        extraKeys.forEach { key ->
+            add(createDetailMaterial(key, extraBytes[key], isExtra = true))
+        }
+        if (packageAvailable) {
+            add(BilibiliThemeSketchMaterial(
+                BilibiliThemeExtras.PACKAGE, "扩展素材包",
+                "ZIP 素材包 · 内含视频、动画及图片组件", null,
+            ))
+        }
+    }
+
+    private fun createDetailMaterial(
+        key: String,
+        bytes: ByteArray?,
+        isExtra: Boolean,
+    ): BilibiliThemeSketchMaterial {
+        val image = bytes?.let(BilibiliSkinLibrary::decodeCover)?.asImageBitmap()
+        val size = bytes?.let {
+            if (it.size >= 1024 * 1024) String.format("%.1f MB", it.size / (1024f * 1024f))
+            else "${(it.size / 1024).coerceAtLeast(1)} KB"
+        }
+        val type = when {
+            bytes == null -> if (isExtra) "扩展素材加载失败" else "图片素材加载失败"
+            key == BilibiliThemeExtras.MINE_VIDEO -> "视频素材 · MP4"
+            image != null -> "图片素材"
+            bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() ->
+                "动画/资源包 · ZIP"
+            else -> "动画或二进制素材"
+        }
+        return BilibiliThemeSketchMaterial(
+            key = key,
+            title = detailMaterialTitle(key),
+            description = listOfNotNull(type, size).joinToString(" · "),
+            image = image,
+        )
+    }
+
+    private fun detailMaterialTitle(key: String): String = when (key) {
+        "head_bg" -> "顶栏背景"
+        "head_tab_bg" -> "顶栏标签背景"
+        "tail_bg" -> "底部导航背景"
+        "tail_icon_main" -> "首页图标"
+        "tail_icon_selected_main" -> "首页选中图标"
+        "tail_icon_channel" -> "频道图标"
+        "tail_icon_selected_channel" -> "频道选中图标"
+        "tail_icon_dynamic" -> "动态／发布按钮图标"
+        "tail_icon_selected_dynamic" -> "动态／发布按钮选中图标"
+        "tail_icon_shop" -> "会员购图标"
+        "tail_icon_selected_shop" -> "会员购选中图标"
+        "tail_icon_myself" -> "我的图标"
+        "tail_icon_selected_myself" -> "我的选中图标"
+        BilibiliThemeExtras.MINE_VIDEO -> "我的页背景视频"
+        BilibiliThemeExtras.MINE_BG -> "我的页背景"
+        BilibiliThemeExtras.MINE_SQUARED -> "我的页方形背景"
+        BilibiliThemeExtras.LOADING -> "加载动画"
+        BilibiliThemeExtras.LOADING_FRAME -> "加载动画帧"
+        BilibiliThemeExtras.PLAY_LEFT -> "播放页拖动左侧素材"
+        BilibiliThemeExtras.PLAY_MIDDLE -> "播放页拖动中间素材"
+        BilibiliThemeExtras.PLAY_RIGHT -> "播放页拖动右侧素材"
+        BilibiliThemeExtras.PLAY_PREVIEW -> "播放页预览图标"
+        BilibiliThemeExtras.PLAY_DRAG_ICON -> "播放页拖动图标"
+        BilibiliThemeExtras.PLAY_ICON -> "播放页功能图标"
+        BilibiliThemeExtras.PACKAGE -> "扩展素材包"
+        else -> key
     }
 
     private fun applySkin(result: BilibiliThemeCatalog.Result, theme: BilibiliThemeCatalog.Theme) =
         run("正在下载 ${theme.name}…") {
             val images = withContext(Dispatchers.IO) { BilibiliThemeCatalog.download(theme) }
             val coverBytes = withContext(Dispatchers.IO) {
-                theme.cover.takeIf { it.isNotBlank() }?.let { cachedOrDownload(it) }
+                result.cover.takeIf { it.isNotBlank() }?.let { cachedOrDownload(it) }
+                    ?.takeIf { it.size <= BilibiliSkinLibrary.MAX_COVER_BYTES }
+            }
+            val effectPreviewBytes = withContext(Dispatchers.IO) {
+                theme.cover.takeIf { it.isNotBlank() && it != result.cover }
+                    ?.let { cachedOrDownload(it) }
                     ?.takeIf { it.size <= BilibiliSkinLibrary.MAX_COVER_BYTES }
             }
             val extras = withContext(Dispatchers.IO) { BilibiliThemeCatalog.downloadExtras(theme) }
             val skin = withContext(NonCancellable) {
                 withContext(Dispatchers.IO) {
                     val key = BilibiliSkinLibrary.put(owner, result.name, theme.name,
-                        theme.cover, coverBytes, images)
+                        result.cover, coverBytes, images, effectPreviewBytes)
                     BilibiliSkinExtrasStore.put(owner, key, extras, theme.mineLoop)
                     BilibiliSkinLibrary.setCurrent(owner, key)
                     BilibiliLocalSkin.save(owner, theme.name, images)
                 }.also { BilibiliLocalSkin.publish(it) }
             }
-            status.text = "已应用 ${skin.name}" +
+            statusText = "已应用 ${skin.name}" +
                 if (extras.isEmpty()) "" else " · ${extras.size} 项扩展素材"
             BilibiliSkinExtrasHooks.notifySkinChanged(owner)
             loadDownloads()
@@ -238,45 +508,43 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
         val hasExtras = withContext(Dispatchers.IO) {
             BilibiliThemeExtras.ASSETS.any { BilibiliSkinExtrasStore.uri(owner, entry.key, it) != null }
         }
-        status.text = "已应用 ${stored.name}" +
+        statusText = "已应用 ${stored.name}" +
             if (hasExtras) "" else " · 无扩展素材，请重新下载一次（空间背景将用顶图兜底）"
         BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         refreshRows()
     }
 
-    private fun partsLabel(): String {
-        val state = BilibiliSkinPartsStore.state(owner)
-        return "部位开关 · ${BilibiliSkinParts.ORDER.count { it in state }}/${BilibiliSkinParts.ORDER.size}"
-    }
-
     /**
-     * All choices are staged in memory and committed together on "应用", so
-     * cancelling the dialog never leaves a half-written switch state behind.
+     * Load the staged settings off the UI thread, then switch content inside this
+     * dialog's existing Compose window. No second full-screen window is created.
      */
-    private fun openPartsDialog() {
-        if (busy) return
-        val parts = BilibiliSkinParts.ORDER
-        val labels = parts.map { BilibiliSkinParts.LABELS.getValue(it) as CharSequence }.toTypedArray()
-        val state = BilibiliSkinPartsStore.state(owner).toMutableSet()
-        val checked = parts.map { it in state }.toBooleanArray()
-        AlertDialog.Builder(context)
-            .setTitle("皮肤部位开关")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                val part = parts[which]
-                if (isChecked) state.add(part) else state.remove(part)
+    private fun openPartsPage() {
+        if (busy || openingPartsPage) return
+        openingPartsPage = true
+        scope.launch {
+            try {
+                val settings = withContext(Dispatchers.IO) {
+                    BilibiliSkinPartsStore.state(owner) to BilibiliSkinPartsStore.iconScale(owner)
+                }
+                if (isShowing) {
+                    partsEnabled.clear()
+                    BilibiliSkinParts.ORDER.forEach { partsEnabled[it] = it in settings.first }
+                    partsIconScale.floatValue = settings.second
+                    showingPartsPage.value = true
+                }
+            } finally {
+                openingPartsPage = false
             }
-            .setPositiveButton("应用") { _, _ -> applyParts(state) }
-            .setNeutralButton("全部开启") { _, _ -> applyParts(parts.toSet()) }
-            .setNegativeButton("取消", null)
-            .show()
+        }
     }
 
-    private fun applyParts(enabled: Set<String>) {
+    private fun applyParts(enabled: Set<String>, iconScale: Float) {
         BilibiliSkinPartsStore.setAll(owner, enabled)
-        partsButton.text = partsLabel()
-        status.text = currentSkin()
-        // Getters read the switches from disk, but the host caches a navigation
-        // snapshot and Compose recordings: force one repaint so they rebuild now.
+        BilibiliSkinPartsStore.setIconScale(owner, iconScale)
+        BilibiliLocalSkin.updateSettings(enabled, iconScale)
+        statusText = currentSkin()
+        // The hook renderer keeps a memory snapshot; publish once so the
+        // navigation artwork and its cached drawing are rebuilt immediately.
         BilibiliLocalSkin.publish(BilibiliLocalSkin.artwork)
         BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         refreshRows()
@@ -304,8 +572,52 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
         downloads.removeAll { it.key == entry.key }
         updateTabs()
         refreshRows()
-        status.text = if (wasCurrent) "已删除并恢复默认皮肤" else "已删除 ${entry.name}"
+        statusText = if (wasCurrent) "已删除并恢复默认皮肤" else "已删除 ${entry.name}"
         BilibiliSkinExtrasHooks.notifySkinChanged(owner)
+    }
+
+    private fun pickImport() {
+        if (busy) return
+        runCatching {
+            BilibiliThemeDocuments.importFile(host) { uri ->
+                if (!isShowing) return@importFile
+                run("正在导入皮肤包…") {
+                    val imported = withContext(Dispatchers.IO) {
+                        val stream = requireNotNull(owner.contentResolver.openInputStream(uri)) { "无法读取皮肤包" }
+                        stream.use { BilibiliSkinTransfer.importSkin(owner, it) }
+                    }
+                    val updated = withContext(Dispatchers.IO) { BilibiliSkinLibrary.entries(owner) }
+                    downloads.clear(); downloads.addAll(updated)
+                    downloadedMode = true
+                    updateTabs(); refreshRows()
+                    statusText = "已导入 ${imported.name} · 点击查看详情并应用"
+                }
+            }
+        }.onFailure { statusText = it.message ?: "无法打开文件选择器" }
+    }
+
+    private fun exportCurrent() {
+        if (busy) return
+        val key = BilibiliSkinLibrary.current(owner) ?: return
+        val entry = downloads.firstOrNull { it.key == key }
+            ?: BilibiliSkinLibrary.entries(owner).firstOrNull { it.key == key } ?: return
+        exportLocal(entry)
+    }
+
+    private fun exportLocal(entry: BilibiliSkinIndex.Entry) {
+        if (busy) return
+        runCatching {
+            BilibiliThemeDocuments.exportFile(host, entry.name) { uri ->
+                if (!isShowing) return@exportFile
+                run("正在导出 ${entry.name}…") {
+                    withContext(Dispatchers.IO) {
+                        val stream = requireNotNull(owner.contentResolver.openOutputStream(uri, "w")) { "无法写入皮肤包" }
+                        stream.use { BilibiliSkinTransfer.export(owner, entry.key, it) }
+                    }
+                    statusText = "已导出 ${entry.name}"
+                }
+            }
+        }.onFailure { statusText = it.message ?: "无法创建导出文件" }
     }
 
     private fun clearSkin() = run("正在恢复…") {
@@ -316,7 +628,7 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
             }
             BilibiliLocalSkin.publish(null)
         }
-        status.text = "已恢复默认皮肤"
+        statusText = "已恢复默认皮肤"
         BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         if (downloadedMode) refreshRows()
     }
@@ -324,7 +636,7 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
     private fun run(progress: String, action: suspend () -> Unit) {
         if (busy) return
         busy = true
-        status.text = progress
+        statusText = progress
         updateControls()
         scope.launch {
             try {
@@ -332,7 +644,7 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                status.text = failure.message?.takeIf { it.any { char -> char in '\u4e00'..'\u9fff' } }
+                statusText = failure.message?.takeIf { it.any { char -> char in '\u4e00'..'\u9fff' } }
                     ?: "暂时无法加载主题，请重试"
             } finally {
                 busy = false
@@ -344,39 +656,22 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
     private fun refreshRows() {
         val current = BilibiliSkinLibrary.current(owner)
         failed.clear()
-        adapter.rows.clear()
+        rows.clear()
         if (downloadedMode) {
-            adapter.rows.addAll(downloads.map {
-                Row(it.key, it.name, it.cover.takeIf { it.isNotBlank() }, null, true,
-                    if (it.key == current) "使用中" else "已下载")
+            rows.addAll(downloads.map {
+                Row(it.key, it.name, it.cover.takeIf { cover -> cover.isNotBlank() }, null, true,
+                    "")
             })
         } else {
-            adapter.rows.addAll(results.map { result ->
-                Row("", result.name, result.cover, null, false,
-                    if (downloads.any { it.group == result.name }) "已下载" else "")
+            rows.addAll(results.map { result ->
+                Row("", result.name, result.cover, null, false, "")
             })
         }
-        adapter.notifyDataSetChanged()
-        searchTab.alpha = if (downloadedMode) 0.6f else 1f
-        downloadedTab.alpha = if (downloadedMode) 1f else 0.6f
-        searchRow.visibility = if (downloadedMode) View.GONE else View.VISIBLE
+        publishSketch()
     }
 
-    private fun updateTabs() {
-        downloadedTab.text = "已下载 (${downloads.size})"
-    }
-
-    private fun updateControls() {
-        val searchMode = !downloadedMode
-        input.isEnabled = !busy && searchMode
-        list.isEnabled = !busy
-        searchButton.isEnabled = !busy && searchMode
-        searchTab.isEnabled = !busy
-        downloadedTab.isEnabled = !busy
-        moreButton.isEnabled = !busy && searchMode && hasMore
-        clearButton.isEnabled = !busy && BilibiliLocalSkin.artwork != null
-        partsButton.isEnabled = !busy
-    }
+    private fun updateTabs() = publishSketch()
+    private fun updateControls() = publishSketch()
 
     private fun coverTag(row: Row) = if (row.localCover) "local:${row.key}"
         else "remote:${row.cover.orEmpty()}|${row.fallback.orEmpty()}"
@@ -392,8 +687,11 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
 
     private fun coverBytes(row: Row): ByteArray? {
         if (row.localCover) {
-            // 1. Cover stored with the skin. 2. Old skin: build a stand-in from
-            // its header artwork. 3. Poster URL kept in the index.
+            row.cover?.takeIf { it.isNotBlank() }?.let { address ->
+                BilibiliSkinLibrary.cachedCover(owner, address)?.let { return it }
+            }
+            // Existing downloads may contain the old cropped thumbnail. Show it
+            // offline, then refresh the aspect-correct poster asynchronously.
             BilibiliSkinLibrary.coverBytes(owner, row.key)?.takeIf { it.isNotEmpty() }?.let { return it }
             BilibiliSkinLibrary.artworkCover(owner, row.key)?.let { return it }
         }
@@ -407,65 +705,7 @@ internal class BilibiliThemeSearchPage(activity: Activity) : Dialog(activity, pa
         BilibiliSkinLibrary.decodeCover(it)
     }
 
-    private fun loadCover(row: Row, image: ImageView, tag: String) {
-        if (failed.contains(tag)) return
-        val hasSource = row.localCover || listOfNotNull(row.cover, row.fallback)
-            .any { it.isNotBlank() }
-        if (!hasSource || !inFlight.add(tag)) return
-        scope.launch {
-            try {
-                val bitmap = withContext(Dispatchers.IO) { runCatching { coverBitmap(row) }.getOrNull() }
-                if (bitmap != null) covers.put(tag, bitmap) else failed.add(tag)
-                if (image.tag == tag) image.setImageBitmap(bitmap)
-            } finally {
-                inFlight.remove(tag)
-            }
-        }
-    }
-
-    private fun rowView() = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dp(6), 0, dp(6))
-        addView(ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(Color.argb(32, 128, 128, 128))
-        }, LinearLayout.LayoutParams(dp(76), dp(56)).apply { rightMargin = dp(12) })
-        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(TextView(context).apply { textSize = 16f })
-        texts.addView(TextView(context).apply { textSize = 12f; alpha = 0.7f })
-        addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-    }
-
-    private inner class CoverAdapter(val rows: MutableList<Row>) : BaseAdapter() {
-        override fun getCount() = rows.size
-        override fun getItem(position: Int): Row = rows[position]
-        override fun getItemId(position: Int) = position.toLong()
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val view = convertView as? LinearLayout ?: rowView()
-            val image = view.getChildAt(0) as ImageView
-            val texts = view.getChildAt(1) as LinearLayout
-            val title = texts.getChildAt(0) as TextView
-            val badge = texts.getChildAt(1) as TextView
-            val row = rows[position]
-            title.text = row.name
-            badge.text = row.badge
-            badge.visibility = if (row.badge.isEmpty()) View.GONE else View.VISIBLE
-            val tag = coverTag(row)
-            image.tag = tag
-            val cached = covers.get(tag)
-            if (cached != null) image.setImageBitmap(cached) else {
-                image.setImageBitmap(null)
-                loadCover(row, image, tag)
-            }
-            return view
-        }
-    }
-
     private fun currentSkin() = BilibiliLocalSkin.artwork?.let { "当前皮肤 · ${it.name}" } ?: "当前使用默认皮肤"
-    private fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
-    private fun weighted() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-
     companion object {
         private fun pageTheme(activity: Activity): Int = if (activity.resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) android.R.style.Theme_Material_NoActionBar

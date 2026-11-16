@@ -9,8 +9,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.widget.ImageView
-import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -20,7 +18,7 @@ import io.github.offlineglass.hook.HookConfigReader
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
-/** 9.16.1: decorate the native fields, without moving them or replacing input. */
+/** Playback collapsed comment bar: one shared glass canvas, native controls untouched. */
 internal object BilibiliCommentInputHooks {
     private val sessions = WeakHashMap<View, WeakReference<Session>>()
 
@@ -28,12 +26,10 @@ internal object BilibiliCommentInputHooks {
         BilibiliCommentCompose.install(param.classLoader)
         XposedBridge.hookAllMethods(LayoutInflater::class.java, "inflate", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                val layout = param.args.firstOrNull() as? Int ?: return
-                // Only collapsed comment bars. Expanded editors stay native.
                 val result = param.getResult() as? View ?: return
-                if (layout != BilibiliApkContract.resource(result.context, "bili_app_layout_comment2_fake_input_bar", "layout") &&
-                    layout != BilibiliApkContract.resource(result.context, "cmt3_input_fake_bar", "layout")) return
-                result.findViewById<View>(result.biliId("fake_input_layout"))?.let { register(it) }
+                if (!BilibiliApkContract.isTarget(result.context)) return
+                val row = result.findViewById<View>(result.biliId("fake_input_layout"))
+                if (row != null) register(row)
             }
         })
         // Also catch reused/preinflated rows independently of inflater overloads.
@@ -70,26 +66,20 @@ internal object BilibiliCommentInputHooks {
                 }
             })
         }
-        report("hooks-ready scene=portrait-playback native-host=${host != null} reply-local=true")
     }
 
     private fun register(root: View) {
         runCatching {
             if (!BilibiliApkContract.isTarget(root.context)) return
             sessions[root]?.get()?.let { it.ensureObserver(); return }
-            val input = root.findViewById<View>(root.biliId("input")) ?: return
-            val emoji = root.findViewById<View>(root.biliId("emotion"))
-            // Resource structure identifies the collapsed row; widget factories
-            // may supply a TextView/EditText subclass with a different name.
-            if (root.id != root.biliId("fake_input_layout") || input !is TextView || emoji !is ImageView) return
+            val input = root.findViewById<View>(root.biliId("input"))
+            val expected = root.biliId("fake_input_layout")
+            if (root.id != expected || input == null) return
+            // Widget factories changed across 9.16 -> 9.19 (TextView/ImageView
+            // subclasses were replaced). The resource structure is the contract;
+            // requiring exact widget classes silently dropped the whole row.
             sessions[root] = WeakReference(Session(root).also { it.start() })
-            report("registered root=${root.javaClass.name} input=${input.javaClass.name}")
-        }.onFailure { XposedBridge.log("[LiquidTab][CommentInput] registration failed: $it") }
-    }
-
-    private fun report(message: String) {
-        XposedBridge.log("[LiquidTab][CommentInput] $message")
-        android.util.Log.i("LiquidTabComment", message)
+        }
     }
 
     private class Session(private val root: View) :
@@ -100,11 +90,14 @@ internal object BilibiliCommentInputHooks {
         private var observing = false
         private var observer: ViewTreeObserver? = null
         private var failed = false
-        private var logged = false
-        private var lastGate = ""
         private var source: View? = null
         private var storyChrome: BilibiliStoryCommentChrome? = null
-        private val fields = mutableMapOf<View, Field>()
+        private var barGlass: BilibiliCommentBarGlass? = null
+        private var fieldView: View? = null
+        private var emojiView: View? = null
+        private val backgrounds = mutableMapOf<View, Background>()
+        private var clipToOutline = false
+        private var clipToOutlineTaken = false
 
         fun start() {
             root.addOnAttachStateChangeListener(this)
@@ -142,7 +135,6 @@ internal object BilibiliCommentInputHooks {
             runCatching { update() }.onFailure {
                 failed = true
                 restore()
-                XposedBridge.log("[LiquidTab][CommentInput] native input retained: $it")
             }
             return true
         }
@@ -159,45 +151,70 @@ internal object BilibiliCommentInputHooks {
                 }
             }
             val playback = isPortraitPlayback(root)
-            val gate = "enabled=${config.enabled} playback=$playback activity=${activityFor(root)?.javaClass?.name} context=${root.context.javaClass.name} orientation=${root.resources.configuration.orientation} shown=${root.isShown}"
-            if (gate != lastGate) {
-                lastGate = gate
-                report("gate $gate")
-            }
             if (!config.enabled || !config.pageHooks.playback || !playback) { restore(); return }
             if (!root.isShown || root.width <= 0 || root.height <= 0) return
             if (now >= nextScan) {
                 nextScan = now + 250L
                 scan()
-                if (storyChrome == null) storyChrome = BilibiliStoryCommentChrome.attach(root)
+                if (storyChrome == null) {
+                    // A late Story attach clears the row background. Put the
+                    // native plate back first so it records the real original
+                    // instead of our shared drawable.
+                    backgrounds[root]?.restore()
+                    storyChrome = BilibiliStoryCommentChrome.attach(root)
+                }
                 storyChrome?.update()
                 source = storyChrome?.source ?: findSource(root)
             }
+            val field = fieldView ?: return
             val dark = when (config.themeMode) {
                 GlassConfig.THEME_LIGHT -> false
                 GlassConfig.THEME_DARK -> true
                 else -> root.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                     Configuration.UI_MODE_NIGHT_YES
             }
-            fields.values.forEach { it.apply(config, dark, source) }
-            if (!logged && fields.isNotEmpty()) {
-                logged = true
-                report("mode=portrait-playback-input fields=${fields.size} backdrop=${source != null} enabled=${config.enabled} size=${root.width}x${root.height}")
+            val glass = barGlass ?: BilibiliCommentBarGlass(root).also { barGlass = it }
+            glass.bindNativeContent(field, emojiView)
+            glass.setGeometry(
+                BilibiliCommentBarGlass.rectIn(root, field),
+                emojiView?.let { BilibiliCommentBarGlass.rectIn(root, it) },
+            )
+            glass.update(config, dark, source, BilibiliCommentBarGlass.baseColor(source, dark))
+            // One shared canvas on the row; child backgrounds would otherwise
+            // paint over the two fused surfaces.
+            backgrounds.getOrPut(root) { Background(root) }.apply(glass)
+            listOfNotNull(field, emojiView).forEach { child ->
+                backgrounds.getOrPut(child) { Background(child) }.apply(null)
+            }
+            if (!clipToOutlineTaken) {
+                clipToOutlineTaken = true
+                clipToOutline = root.clipToOutline
+                root.clipToOutline = false
             }
         }
 
         private fun scan() {
-            fields.keys.filter { !it.isAttachedToWindow }.toList().forEach { fields.remove(it)?.restore() }
-            val input = root.findViewById<View>(root.biliId("input")) as? TextView ?: return
-            fields.getOrPut(input) { Field(input) }
-            root.findViewById<View>(root.biliId("emotion"))?.let { emoji ->
-                fields.getOrPut(emoji) { Field(emoji) }
-            }
+            val input = root.findViewById<View>(root.biliId("input"))
+            val emoji = root.findViewById<View>(root.biliId("emotion"))?.takeIf { it.isAttachedToWindow }
+            fieldView = input?.takeIf { it.isAttachedToWindow }
+            emojiView = emoji
+            backgrounds.keys.filter { it !== root && it !== fieldView && it !== emojiView }.toList()
+                .forEach { backgrounds.remove(it)?.restore() }
         }
 
         private fun restore() {
-            fields.values.forEach { it.restore() }
-            fields.clear()
+            // Release our backgrounds first, then let the story chrome restore
+            // the plates it cleared on the same row.
+            backgrounds.values.forEach { it.restore() }
+            backgrounds.clear()
+            barGlass?.release()
+            barGlass = null
+            fieldView = null
+            emojiView = null
+            if (clipToOutlineTaken) {
+                root.clipToOutline = clipToOutline
+                clipToOutlineTaken = false
+            }
             storyChrome?.restore()
             storyChrome = null
             source = null
@@ -219,33 +236,6 @@ internal object BilibiliCommentInputHooks {
             if (active && view.background === applied) setBackground(view, original)
             active = false
         }
-    }
-
-    private class Field(private val view: View) {
-        private val background = Background(view)
-        private val glass = BilibiliTopBarGlass(view).apply {
-            cornerRadiusDp = 20f
-            inputSurface = true
-        }
-        fun apply(config: GlassConfig, dark: Boolean, source: View?) {
-            background.apply(glass)
-            glass.backdropBaseColor = source?.let { nativePageBase(it, dark) }
-            glass.update(config, dark, source)
-            if (source?.isDirty == true) glass.refreshBackdrop()
-        }
-        fun restore() { background.restore(); glass.release() }
-    }
-
-    private fun nativePageBase(source: View, dark: Boolean): Int {
-        // Plain text is drawn on a transparent RecyclerView display list.
-        // Resolve its comment-page base so sharp originals cannot leak through.
-        generateSequence(source as View?) { it.parent as? View }.forEach { view ->
-            val color = (view.background as? android.graphics.drawable.ColorDrawable)?.color
-            if (color != null && android.graphics.Color.alpha(color) == 255) return color
-        }
-        return runCatching { source.context.getColor(BilibiliApkContract.resource(source.context, "Bg1", "color")) }.getOrNull()
-            ?.takeIf { android.graphics.Color.alpha(it) == 255 }
-            ?: if (dark) 0xff17181a.toInt() else android.graphics.Color.WHITE
     }
 
     private fun setBackground(view: View, drawable: Drawable?) {

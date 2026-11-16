@@ -11,7 +11,8 @@ import java.security.MessageDigest
  */
 internal object BilibiliCoverUrls {
     /** The CDN can resize on the fly; requesting a small webp avoids 1-2 MB posters. */
-    private const val THUMB_SUFFIX = "@360w_240h_1c.webp"
+    // Width-only resizing: preserve the artwork's native portrait/landscape ratio.
+    private const val THUMB_SUFFIX = "@360w.webp"
     private const val DEFAULT_HOST = "i0.hdslb.com"
     private val HOSTS = listOf("hdslb.com", "biliimg.com", "bilivideo.com")
 

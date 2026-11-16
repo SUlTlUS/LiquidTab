@@ -87,7 +87,6 @@ internal object BilibiliTopBarHooks {
         if (declaring == null || declaring === ViewGroup::class.java ||
             !hookedDispatch.add(declaring)) return
         runCatching { XposedBridge.hookAllMethods(declaring, "dispatchDraw", hook) }
-            .onFailure { XposedBridge.log("[LiquidTab][TopBar] search dispatch hook unavailable: $it") }
     }
 
     /** Only the search-entry Activity owns the flat three-control header. */
@@ -111,7 +110,9 @@ internal object BilibiliTopBarHooks {
                     }
                 },
                 "dynamic" to { BilibiliDynamicCompose.install(param.classLoader) })) {
-            runCatching(install).onFailure { XposedBridge.log("[LiquidTab][Bilibili] $name hooks unavailable: $it") }
+            runCatching(install).onFailure {
+                if (name != "playback") XposedBridge.log("[LiquidTab][Bilibili] $name hooks unavailable: $it")
+            }
         }
         runCatching {
             org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions("Landroid/view/View;")
@@ -262,7 +263,7 @@ internal object BilibiliTopBarHooks {
                         .onSuccess { param.setResult(null) }
                 }
             }).isNotEmpty()
-        }.onFailure { XposedBridge.log("[LiquidTab][TopBar] background contract unavailable: $it") }.getOrDefault(false)
+        }.getOrDefault(false)
 
         // Install the search observers during onCreate (after setContentView),
         // before the first traversal. The first pre-draw then has measured
@@ -367,14 +368,20 @@ internal object BilibiliTopBarHooks {
             root.viewTreeObserver.addOnScrollChangedListener(this)
             root.viewTreeObserver.addOnGlobalLayoutListener(this)
             root.invalidate()
+            startColdStartTicks()
         }
 
         override fun onPreDraw(): Boolean {
+            runUpdate()
+            return true
+        }
+
+        private fun runUpdate() {
             // Keep the outgoing/returning card's layout identical to the one
             // captured by the system. Temporary visibility is not page removal.
             if (failed || !resumed || activity.isActivityTransitionRunning) {
                 BilibiliSeamlessCoordinates.refresh(root)
-                return true
+                return
             }
             runCatching { update(); updateStatusBarAppearance() }.onFailure {
                 failed = true
@@ -384,7 +391,38 @@ internal object BilibiliTopBarHooks {
                 android.util.Log.w("LiquidTabTopBar", "Native top bar retained", it)
             }
             BilibiliSeamlessCoordinates.refresh(root)
-            return true
+        }
+
+        /**
+         * Cold start produces one traversal and then the home tree stays
+         * static: OnPreDraw is never called again, so updateFeedPadding()
+         * gets no second chance and the scrollable inset only appears after
+         * the first manual swipe. Re-run the very same update path for a few
+         * frames after resume, then leave the settled page alone.
+         *
+         * This changes only *when* the existing inset is installed. The inset
+         * is still the feed's own paddingTop with clipToPadding=false: no new
+         * padding, no ancestor padding, no fixed viewport.
+         */
+        private fun startColdStartTicks() {
+            val startedAt = SystemClock.uptimeMillis()
+            val tick = object : Runnable {
+                override fun run() {
+                    if (!running || !resumed || failed || !root.isAttachedToWindow) return
+                    runUpdate()
+                    feedPadding.values.forEach { runCatching { it.ensureTop() } }
+                    val now = SystemClock.uptimeMillis()
+                    val elapsed = now - startedAt
+                    // Let the chrome settle before declaring the inset done,
+                    // otherwise a half-measured header would stop the ticks.
+                    val insetApplied = feedPadding.keys.any { it.paddingTop > 0 }
+                    if ((insetApplied && elapsed >= 1_200L) || elapsed >= 3_000L) {
+                        return
+                    }
+                    runCatching { root.postDelayed(this, 64L) }
+                }
+            }
+            runCatching { root.post(tick) }
         }
 
         fun pause() {
@@ -659,7 +697,6 @@ internal object BilibiliTopBarHooks {
             }
             if (signature != lastFeedLog) {
                 lastFeedLog = signature
-                XposedBridge.log("[LiquidTab][HomeInset] headerBottom=$headerBottom feeds=${visibleFeeds.size} $signature")
             }
         }
 
@@ -839,7 +876,6 @@ internal object BilibiliTopBarHooks {
                 if (!warned) {
                     warned = true
                     android.util.Log.i("LiquidTabTopBar", "Dynamic page has no supported native Toolbar; retaining its chrome")
-                    XposedBridge.log("[LiquidTab][Dynamic] mode=unmatched content=${content?.javaClass?.name}")
                 }
                 return
             }
@@ -858,7 +894,6 @@ internal object BilibiliTopBarHooks {
                 row = RowState(toolbar, belowStatusBar = true)
                 topChrome = DynamicTopChrome(toolbar, pager)
                 android.util.Log.i("LiquidTabTopBar", "Installed native dynamic Toolbar")
-                XposedBridge.log("[LiquidTab][Dynamic] mode=fragment-toolbar ${toolbar.javaClass.name}")
             }
             appBar?.let {
                 if (it.background != null) { barBackground = it.background; it.background = null }
@@ -906,7 +941,6 @@ internal object BilibiliTopBarHooks {
                     state.apply()
                     if (state.isCompose) glassRows[it] = true
                 }
-                XposedBridge.log("[LiquidTab][Dynamic] mode=shared-main-frame ${bar.javaClass.name} rows=${nativeRows.size}")
             }
             if (bar.background != null) { barBackground = bar.background; bar.background = null }
             ornaments.forEach { it.suppress() }
@@ -1240,6 +1274,12 @@ internal object BilibiliTopBarHooks {
         private var refreshIndicator: RefreshIndicatorOffset? = null
         private var applied = -1
         private var geometry: Triple<Int, Int, Int>? = null
+        // Cold start only: the list has already laid out position 0 at y=0
+        // before this padding exists. Re-anchor it once so the inset is
+        // visible immediately instead of waiting for the first manual swipe.
+        // Bounded in time and count so it never fights a real user scroll.
+        private val bornAt = SystemClock.uptimeMillis()
+        private var realigns = 0
         fun apply(coverage: Int, viewport: Triple<Int, Int, Int>) {
             // Native pull-to-refresh/overscroll can translate the viewport;
             // do not counteract that gesture by changing its padding per frame.
@@ -1254,8 +1294,58 @@ internal object BilibiliTopBarHooks {
                 BilibiliComposeInsets.set(view, coverage)
                 return
             }
+            val changed = view.paddingTop != top
             view.clipToPadding = false
             view.setPadding(view.paddingLeft, top, view.paddingRight, view.paddingBottom)
+            if (changed) realignTop(top)
+        }
+
+        /** Put position 0 back at the top of the *scrollable content* so the
+         *  padding is on screen. The padding itself still scrolls away. */
+        private fun realignTop(top: Int) {
+            if (realigns >= 6 || SystemClock.uptimeMillis() - bornAt > 3_000L) return
+            realigns++
+            val anchored = runCatching {
+                val manager = XposedHelpers.callMethod(view, "getLayoutManager")
+                    ?: return@runCatching false
+                XposedHelpers.callMethod(manager, "scrollToPositionWithOffset", 0, 0)
+                true
+            }.getOrDefault(false)
+            if (!anchored) runCatching { XposedHelpers.callMethod(view, "scrollToPosition", 0) }
+                .onFailure { runCatching { XposedHelpers.callMethod(view, "setSelectionFromTop", 0, 0) } }
+            // Pegasus' LayoutManager keeps its own scroll offset even after a
+            // position anchor. A negative scrollBy is the same motion as the
+            // manual pull that used to reveal the padding, and is clamped to
+            // the top of the content by RecyclerView itself.
+            runCatching { XposedHelpers.callMethod(view, "scrollBy", 0, -view.height.coerceAtLeast(1)) }
+            view.requestLayout()
+            view.invalidate()
+        }
+
+        /** Offset of the topmost visible item relative to the list viewport. */
+        private fun firstVisibleChildOffset(): Int {
+            val point = IntArray(2)
+            view.getLocationInWindow(point)
+            val feedTop = point[1]
+            var best = Int.MAX_VALUE
+            for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i)
+                if (child.height <= 0 || !child.isShown) continue
+                child.getLocationInWindow(point)
+                best = minOf(best, point[1] - feedTop)
+            }
+            return if (best == Int.MAX_VALUE) -1 else best
+        }
+
+        /** Keep the cold-start position until the first item really sits at
+         *  the padded top. Stops after 3s, so it never fights a user scroll. */
+        fun ensureTop() {
+            if (compose || SystemClock.uptimeMillis() - bornAt > 3_000L) return
+            val top = view.paddingTop
+            if (top <= 0) return
+            val tolerance = (16f * view.resources.displayMetrics.density).roundToInt()
+            val first = firstVisibleChildOffset()
+            if (first in 0 until (top - tolerance)) realignTop(top)
         }
         fun restore() {
             refreshIndicator?.restore()
@@ -1411,6 +1501,7 @@ internal object BilibiliTopBarHooks {
         val glass = BilibiliTopBarGlass(view).apply { clipContentToSurface = true }
         private var background = view.background
         private var segmented: BilibiliSegmentedTopBar? = null
+        private var lastOutlineBounds: Rect? = null
         private val outline = view.outlineProvider
         private val clipped = view.clipToOutline
         private val params = view.layoutParams as? ViewGroup.MarginLayoutParams
@@ -1421,6 +1512,31 @@ internal object BilibiliTopBarHooks {
             view.background = glass
             view.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
+                    // The split category row clips to the union of its
+                    // capsules so scrolling tab labels round the pill's arc
+                    // instead of the scroll container's straight edges. An
+                    // outline is a single rounded rect: using the left
+                    // capsule alone would erase the native search button.
+                    val surface = segmented?.contentClipBounds()
+                    if (surface != null) {
+                        outline.setRoundRect(surface, surface.height() / 2f)
+                        return
+                    }
+                    if (split == Split.CATEGORIES && view.width > 0 && view.height > 0) {
+                        // getOutline runs before the first segmented scan has
+                        // produced parts. Falling back to the whole row would
+                        // clip to a much taller rect and lose the pill's arc.
+                        val density = view.resources.displayMetrics.density
+                        val inset = (BilibiliSegmentedTopBar.CATEGORY_EDGE_INSET_DP * density).roundToInt()
+                        val height = minOf(
+                            view.width, view.height,
+                            (BilibiliVisualPolicy.HOME_SECOND_ROW_CAPSULE_HEIGHT_DP * density).roundToInt(),
+                        )
+                        val top = (view.height - height) / 2
+                        val rect = Rect(inset, top, view.width - inset, top + height)
+                        outline.setRoundRect(rect, rect.height() / 2f)
+                        return
+                    }
                     val top = if (belowStatusBar) view.paddingTop else 0
                     outline.setRoundRect(0, top, view.width, view.height, (view.height - top) / 2f)
                 }
@@ -1441,6 +1557,7 @@ internal object BilibiliTopBarHooks {
             inkRows.remove(view)
             segmented?.release()
             segmented = null
+            lastOutlineBounds = null
             BilibiliTopBarContrast.remove(view)
             view.outlineProvider = outline
             view.clipToOutline = clipped
@@ -1483,7 +1600,9 @@ internal object BilibiliTopBarHooks {
             if (current !== desired) {
                 if (current !== glass && current !== next) background = current
                 view.background = desired
-                view.clipToOutline = !useSplit
+                // Split surfaces draw their own capsules; only the category
+                // row still needs whole-content arc clipping while scrolling.
+                view.clipToOutline = !useSplit || split == Split.CATEGORIES
             }
             if (useSplit) {
                 inkRows[view] = requireNotNull(next)
@@ -1492,6 +1611,16 @@ internal object BilibiliTopBarHooks {
                 inkRows.remove(view)
                 glass.update(config, dark, backdrop, recording)
                 if (backdrop?.isDirty == true) glass.refreshBackdrop()
+            }
+            // The outline is cached by the RenderNode. Rebuild it whenever the
+            // measured capsule moves, otherwise the first (pre-scan) outline
+            // would stay in place for the whole scroll.
+            if (useSplit && split == Split.CATEGORIES) {
+                val bounds = next?.contentClipBounds()
+                if (bounds != null && bounds != lastOutlineBounds) {
+                    lastOutlineBounds = Rect(bounds)
+                    view.invalidateOutline()
+                }
             }
         }
 

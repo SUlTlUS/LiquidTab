@@ -65,6 +65,7 @@ internal class NativeViewportGlass(
     var useOriginalSketchMotion = false
     /** Search-only guard for stale controls clipped out by a page transition. */
     var requireVisibleBoundsForTouch = false
+    private val gestureBounds = Rect()
     private var originalMotion: OriginalSketchInteraction? = null
     private var ignoreOriginalFrames = false
     private val originalTransform = floatArrayOf(1f, 1f, 0f, 0f)
@@ -338,7 +339,8 @@ internal class NativeViewportGlass(
                     }
                 })
         }
-        originalMotion?.layout(bounds)
+        gestureBounds.set(bounds)
+        originalMotion?.layout(gestureBounds)
         val motion = evaluateMotion(progress)
         val scaleX = motion[0]
         val scaleY = motion[1]

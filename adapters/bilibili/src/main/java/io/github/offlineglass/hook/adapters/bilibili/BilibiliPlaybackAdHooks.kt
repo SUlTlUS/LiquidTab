@@ -80,7 +80,6 @@ internal object BilibiliPlaybackAdHooks {
         private var scan = true
         private var refreshAt = 0L
         private var stopped = false
-        private var reported = false
 
         fun start() {
             if (observer != null) return
@@ -127,7 +126,6 @@ internal object BilibiliPlaybackAdHooks {
                 if (candidates.keys.any { !it.isAttachedToWindow }) apply()
             }.onFailure {
                 stop()
-                XposedBridge.log("[LiquidTab][PlaybackAd] native slot retained: $it")
             }
             return true
         }
@@ -139,10 +137,6 @@ internal object BilibiliPlaybackAdHooks {
                         val native = view.visibility
                         view.visibility = View.GONE
                         hidden[view] = Visibility(native)
-                        if (!reported) {
-                            reported = true
-                            XposedBridge.log("[LiquidTab][PlaybackAd] dedicated under-player slot hidden")
-                        }
                     }
                 } else restore(view)
             }

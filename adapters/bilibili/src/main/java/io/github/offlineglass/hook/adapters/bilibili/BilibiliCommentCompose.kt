@@ -2,7 +2,9 @@ package io.github.offlineglass.hook.adapters.bilibili
 
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.RenderNode
 import android.view.View
 import de.robv.android.xposed.XC_MethodHook
@@ -27,24 +29,40 @@ internal object BilibiliCommentCompose {
         var awaitingList: Boolean = false, var listAttached: Boolean = false, var inHeader: Boolean = false)
     private val composingPage = ThreadLocal<PageScope?>()
     private val drawing = ThreadLocal<Boolean>()
-    private var localView: Any? = null
+    private var localViews: List<Any> = emptyList()
 
     fun install(loader: ClassLoader) {
         val hooks = mutableListOf<XC_MethodHook.Unhook>()
         runCatching {
             val fragment = XposedHelpers.findClass("kntr.common.comment.entry.CommentSectionComposeFragment", loader)
-            val input = XposedHelpers.findClass("kntr.common.comment.page.ui.b0", loader)
             val page = XposedHelpers.findClass("kntr.common.comment.page.ui.CommentPageKt", loader)
-            val inputHost = BilibiliApkContract.resolveClass(loader, listOf(
-                "kntr.common.comment.page.ui.R0", "kntr.common.comment.page.ui.S0")) { type ->
-                type.declaredMethods.any { it.name == "a" && it.parameterTypes.size == 7 &&
-                    it.parameterTypes[0].name == "kntr.common.comment.page.store.PageStore" &&
-                    it.parameterTypes[5].name == "androidx.compose.runtime.Composer" }
+            val composerClass = XposedHelpers.findClass("androidx.compose.runtime.Composer", loader)
+            val storeClass = XposedHelpers.findClass("kntr.common.comment.page.store.PageStore", loader)
+            val modifierType = XposedHelpers.findClass("androidx.compose.ui.Modifier", loader)
+            // 9.19 renamed the whole `page/ui` cluster (b0/R0/S0 -> e4v/b4v/...)
+            // and reordered Composer arguments. Match the compiled parameter
+            // layout instead of any method name or fixed index.
+            fun composerIndex(type: Class<*>): Int = type.declaredMethods
+                .filter { it.name == "a" }
+                .mapNotNull { method -> method.parameterTypes.indexOfFirst { it === composerClass }
+                    .takeIf { it >= 3 } }
+                .maxOrNull() ?: -1
+            val input = BilibiliApkContract.resolveClass(loader, listOf(
+                "kntr.common.comment.page.ui.b0", "e4v", "b4v", "kntr.common.comment.page.ui.y")) { type ->
+                composerIndex(type) >= 3 && type.declaredMethods.any { it.name == "a" &&
+                    it.parameterTypes.any { p -> p === modifierType } }
             }
-            val model = XposedHelpers.findClass("kntr.common.comment.page.viewmodel.b", loader)
-            val pageStore = model.declaredFields.single {
-                it.type.name == "kntr.common.comment.page.store.PageStore"
-            }.apply { isAccessible = true }
+            val inputComposerIndex = composerIndex(input)
+            val inputHost = BilibiliApkContract.resolveClass(loader, listOf(
+                "kntr.common.comment.page.ui.R0", "kntr.common.comment.page.ui.S0", "e4v", "b4v")) { type ->
+                type.declaredMethods.any { it.name == "a" && it.parameterTypes.size == 7 &&
+                    it.parameterTypes[0] === storeClass && it.parameterTypes[5] === composerClass }
+            }
+            val model = BilibiliApkContract.resolveClass(loader, listOf(
+                "kntr.common.comment.page.viewmodel.b", "kntr.common.comment.page.viewmodel.a")) { type ->
+                type.declaredFields.any { it.type === storeClass }
+            }
+            val pageStore = model.declaredFields.first { it.type === storeClass }.apply { isAccessible = true }
             val column = XposedHelpers.findClass("androidx.compose.foundation.layout.ColumnKt", loader)
             val box = XposedHelpers.findClass("androidx.compose.foundation.layout.BoxKt", loader)
             val alignmentType = XposedHelpers.findClass("androidx.compose.ui.Alignment", loader)
@@ -62,8 +80,7 @@ internal object BilibiliCommentCompose {
             val modifier = XposedHelpers.findClass("androidx.compose.ui.Modifier", loader)
             val function = XposedHelpers.findClass("kotlin.jvm.functions.Function1", loader)
             val function2 = XposedHelpers.findClass("kotlin.jvm.functions.Function2", loader)
-            val replyLayout = runCatching { BilibiliReplyLayout(loader) }
-                .onFailure { report("reply layout contract unavailable: $it") }.getOrNull()
+            val replyLayout = runCatching { BilibiliReplyLayout(loader) }.getOrNull()
             val drawWithContent = drawKt.getDeclaredMethod("drawWithContent", modifier, function)
             val emptyModifier = modifier.getField("Companion").get(null)
             val then = modifier.getMethod("then", modifier)
@@ -80,8 +97,14 @@ internal object BilibiliCommentCompose {
                 }
                 return then.invoke(drawWithContent.invoke(null, emptyModifier, draw), native)
             }
-            localView = XposedHelpers.findClass("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt", loader)
-                .getDeclaredMethod("getLocalView").invoke(null)
+            // 9.19 renamed the getLocalView accessor. The static CompositionLocal
+            // fields survive; stateFor() picks the one that consumes to a View.
+            val localType = XposedHelpers.findClass("androidx.compose.runtime.CompositionLocal", loader)
+            val localsClass = XposedHelpers.findClass("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt", loader)
+            localViews = localsClass.declaredFields.filter { field ->
+                Modifier.isStatic(field.modifiers) && localType.isAssignableFrom(field.type)
+            }.mapNotNull { field -> runCatching { field.isAccessible = true; field.get(null) }.getOrNull() }
+            if (localViews.isEmpty()) error("LocalView CompositionLocal unavailable")
             hooks += XposedBridge.hookAllMethods(fragment, "onCreateView", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val root = param.getResult() as? View ?: return
@@ -127,10 +150,17 @@ internal object BilibiliCommentCompose {
             hooks += XposedBridge.hookAllMethods(page, "a", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     previousPages[param] = composingPage.get()
-                    val owner = stateFor(param.args.getOrNull(12))
-                    val store = param.args.firstOrNull()?.let { ownerModel ->
-                        runCatching { pageStore.get(ownerModel) }.getOrNull()
-                    }
+                    val owner = stateFor(param.args.firstOrNull { composerClass.isInstance(it) })
+                    // 9.19 no longer passes the view model as arg0; find the
+                    // PageStore either directly or through its holder field.
+                    val store = param.args.asSequence().mapNotNull { arg ->
+                        when {
+                            arg == null -> null
+                            storeClass.isInstance(arg) -> arg
+                            else -> runCatching { pageStore.get(arg) }.getOrNull()
+                                ?.takeIf { storeClass.isInstance(it) }
+                        }
+                    }.firstOrNull()
                     val scope = if (store != null) owner?.pageFor(store)?.let { PageScope(it) } else null
                     scope?.state?.nativeOnly = param.args.getOrNull(3) != null && replyLayout == null
                     composingPage.set(scope?.takeUnless { it.state.nativeOnly })
@@ -249,7 +279,7 @@ internal object BilibiliCommentCompose {
                     previous[param] = composing.get()
                     // Raw a(String, nh1.j, boolean, Function1, Modifier, Function0,
                     // boolean, WindowInsets, Composer, int).
-                    val composer = param.args.getOrNull(8)
+                    val composer = param.args.getOrNull(inputComposerIndex)
                     val owner = stateFor(composer)
                     val key = runCatching { compositeKey.invoke(null, composer, 0) as Long }.getOrNull()
                     val pageState = inputPage.get() ?: composingPage.get()?.state
@@ -264,6 +294,20 @@ internal object BilibiliCommentCompose {
                 }
             })
             hooks += XposedBridge.hookAllMethods(backgrounds, "background-bw27NRU", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    // 9.19 still paints the input bar's black section plate
+                    // through its own BackgroundElement. The generic
+                    // backgroundDraw suppressor depends on a host-mangled
+                    // contract, so neutralise the colour at the source while
+                    // the input composable is being built. The modifier chain
+                    // stays intact: text, hit boxes and measurement are native.
+                    if (composing.get() == null) return
+                    val shape = param.args.getOrNull(2) ?: return
+                    val shapeName = shape.javaClass.name
+                    if (!shapeName.contains("RoundedCornerShape") && !shapeName.contains("RectangleShape")) return
+                    val color = param.args.getOrNull(1)
+                    if (color is java.lang.Long) param.args[1] = 0L // Color.Transparent
+                }
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val scope = composing.get()?.takeUnless { it.attached } ?: return
                     val shape = param.args.getOrNull(2) ?: return
@@ -287,19 +331,18 @@ internal object BilibiliCommentCompose {
                     val outer = drawWithContent.invoke(null, emptyModifier, draw)
                     param.setResult(then.invoke(outer, native))
                     if (capsule) scope.attached = true
-                    report("CMP native input modifier attached capsule=$capsule")
                 }
             })
-            report("CMP hooks ready")
         }.onFailure {
             hooks.forEach { hook -> hook.unhook() }
-            report("CMP contract unavailable: $it")
         }
     }
 
     private fun stateFor(composer: Any?): State? = runCatching {
         if (composer == null) return@runCatching null
-        val view = XposedHelpers.callMethod(composer, "consume", localView) as? View ?: return@runCatching null
+        val view = localViews.firstNotNullOfOrNull { local ->
+            runCatching { XposedHelpers.callMethod(composer, "consume", local) as? View }.getOrNull()
+        } ?: return@runCatching null
         generateSequence(view as View?) { it.parent as? View }.mapNotNull { roots[it] }.firstOrNull()
             ?.takeIf { BilibiliCommentInputHooks.isPortraitPlayback(view) }?.also { it.bind(view) }
     }.getOrNull()
@@ -315,17 +358,20 @@ internal object BilibiliCommentCompose {
         private var config = HookConfigReader.read(root.context, "tv.danmaku.bili")
         private val canvasMatrix = Matrix()
         private val canvasMatrixValues = FloatArray(9)
-        private var glass: BilibiliTopBarGlass? = null
-        private var emojiGlass: BilibiliTopBarGlass? = null
-        private var emojiLogged = false
+        private var glass: BilibiliCommentBarGlass? = null
+        private var capsuleX = 0f
+        private var capsuleY = 0f
+        private var emojiX = 0f
+        private var emojiY = 0f
+        private var emojiWidth = 0
+        private var emojiHeight = 0
+        private var emojiPositioned = false
+        private var emojiShiftX = 0
         private var disposed = false
-        private var logged = false
         private var refreshAt = 0L
         private val recording = RenderNode("BilibiliCommentsWithoutInput")
-        private var overlayLogged = false
         private var listX = 0f
         private var listY = 0f
-        private var lastDrawGate = ""
         private var activePage = WeakReference<State>(null)
         val enabled: Boolean get() = !nativeOnly && !disposed && config.enabled && config.pageHooks.playback && host.get()?.let {
             BilibiliCommentInputHooks.isPortraitPlayback(it)
@@ -343,7 +389,6 @@ internal object BilibiliCommentCompose {
             host.get()?.post {
                 if (!disposed && activePage.get() === state) host.get()?.let {
                     BilibiliComposeInsets.requestContentMeasure(it)
-                    report("CMP page reactivated page=${System.identityHashCode(state)}")
                 }
             }
         }
@@ -353,17 +398,14 @@ internal object BilibiliCommentCompose {
                 width >= it.width * 0.9f && height >= it.height * 0.9f
         } == true
 
-        fun overlayApplied() {
-            if (!overlayLogged) { overlayLogged = true; report("CMP list/input native overlay measured") }
-        }
+        fun overlayApplied() = Unit
 
         fun bind(view: View) {
             if (host.get() === view) return
             glass?.release()
-            emojiGlass?.release()
             host = WeakReference(view)
-            glass = BilibiliTopBarGlass(view).apply { cornerRadiusDp = 16f; inputSurface = true; canvasContentMotion = true }
-            emojiGlass = BilibiliTopBarGlass(view).apply { cornerRadiusDp = 20f; inputSurface = true; canvasContentMotion = true }
+            glass = BilibiliCommentBarGlass(view, compose = true)
+            emojiPositioned = false
         }
 
         private fun canvasField(scope: Any): Pair<Any, java.lang.reflect.Field> {
@@ -374,6 +416,16 @@ internal object BilibiliCommentCompose {
             canvas.getMatrix(canvasMatrix)
             canvasMatrix.getValues(canvasMatrixValues)
             return canvasMatrixValues
+        }
+
+        /** Native ink follows the floating bar's padding and emoji shift. */
+        private fun drawInk(canvas: Canvas, shiftX: Int, padding: Int, scope: Any) {
+            if (shiftX == 0 && padding == 0) { XposedHelpers.callMethod(scope, "drawContent"); return }
+            val save = canvas.save()
+            try {
+                canvas.translate(shiftX.toFloat(), -padding.toFloat())
+                XposedHelpers.callMethod(scope, "drawContent")
+            } finally { canvas.restoreToCount(save) }
         }
 
         fun drawList(scope: Any) {
@@ -405,7 +457,7 @@ internal object BilibiliCommentCompose {
                 }
                 output.drawRenderNode(recording)
                 drawn = true
-            }.onFailure { report("CMP backdrop recording failed: $it") }
+            }
             if (!drawn) XposedHelpers.callMethod(scope, "drawContent")
         }
 
@@ -416,12 +468,16 @@ internal object BilibiliCommentCompose {
                 return
             }
             var adapted = false
+            var sharedCanvas: Canvas? = null
+            var sharedGlass: BilibiliCommentBarGlass? = null
+            var sharedArea = Rect()
             var contentCanvas: Canvas? = null
             var contentGlass: BilibiliTopBarGlass? = null
+            var contentDx = 0f
+            var contentDy = 0f
+            var inkPadding = 0
             runCatching {
                 if (capsule && !emoji && enabled) owner?.activatePage(this)
-                val gate = "page=${System.identityHashCode(this)} native=$nativeOnly enabled=$enabled recording=${recording.hasDisplayList()}"
-                if (capsule && !emoji && gate != lastDrawGate) { lastDrawGate = gate; report("CMP draw gate $gate") }
                 val now = android.os.SystemClock.uptimeMillis()
                 if (now >= refreshAt) {
                     refreshAt = now + 2_000L
@@ -439,37 +495,103 @@ internal object BilibiliCommentCompose {
                 val height = Float.fromBits(size.toInt()).roundToInt()
                 val (canvasOwner, field) = canvasField(scope)
                 val canvas = field.get(canvasOwner) as Canvas
+                val values = position(canvas)
+                if (capsule && emoji) {
+                    emojiX = values[Matrix.MTRANS_X]
+                    emojiY = values[Matrix.MTRANS_Y]
+                    emojiWidth = width
+                    emojiHeight = height
+                    emojiPositioned = true
+                } else if (capsule) {
+                    capsuleX = values[Matrix.MTRANS_X]
+                    capsuleY = values[Matrix.MTRANS_Y]
+                }
                 val dark = when (config.themeMode) {
                     GlassConfig.THEME_LIGHT -> false
                     GlassConfig.THEME_DARK -> true
                     else -> view.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
                 }
-                if (enabled && recording.hasDisplayList()) {
-                    if (capsule) (if (emoji) emojiGlass else glass)?.apply {
-                        updateRecorded(config, dark, view, recording)
-                        val values = position(canvas)
-                        motionOriginX = values[Matrix.MTRANS_X]
-                        motionOriginY = values[Matrix.MTRANS_Y]
-                        recordedOffsetX = values[Matrix.MTRANS_X] - listX
-                        recordedOffsetY = values[Matrix.MTRANS_Y] - listY
-                        val inset = if (emoji) (5f * view.resources.displayMetrics.density).roundToInt() else 0
-                        setBounds(-inset, -inset, width + inset, height + inset)
-                        draw(canvas)
+                // Reserve space below the bar. The glass and every native ink
+                // are translated by the same amount, so the host layout, IME
+                // geometry and hit boxes stay untouched.
+                val pad = BilibiliCommentBarGlass.bottomPaddingPx(view.resources.displayMetrics.density)
+                inkPadding = pad
+                val bar = glass
+                if (enabled && bar != null && recording.hasDisplayList()) {
+                    if (capsule && !emoji) {
+                        // Both surfaces live on the capsule canvas so a press can
+                        // fuse them. The emoji icon itself is drawn later by its
+                        // own scope, on top of the shared material.
+                        val density = view.resources.displayMetrics.density
+                        val emojiSize = BilibiliCommentBarGlass.standardHeightPx(density)
+                        val rightPad = BilibiliCommentBarGlass.sidePaddingPx(density)
+                        val gap = BilibiliCommentBarGlass.gapPx(density)
+                        val dx = (emojiX - capsuleX).roundToInt()
+                        val dy = (emojiY - capsuleY).roundToInt() - pad
+                        val positioned = emojiPositioned && emojiWidth > 0 && emojiHeight > 0
+                        // Reserve a right margin and a resting gap between the
+                        // two capsules; shorten the input to pay for both.
+                        val emojiCentre = if (positioned) dx + emojiWidth / 2 else width + emojiSize / 2
+                        val layout = BilibiliCommentBarGlass.barLayout(
+                            width, emojiCentre, emojiSize, rightPad, gap)
+                        val shift = layout[3]
+                        emojiShiftX = shift
+                        val fieldRect = Rect(0, -pad, layout[0], height - pad)
+                        val emojiRect = if (positioned)
+                            Rect(dx + shift, dy, dx + shift + emojiWidth, dy + emojiHeight) else null
+                        bar.setGeometry(fieldRect, emojiRect)
+                        // Backdrop sampling offset between the list recording
+                        // scope and this capsule scope. Pure glass geometry.
+                        bar.surfaces.forEach { surface ->
+                            surface.recordedOffsetX = values[Matrix.MTRANS_X] - listX
+                            surface.recordedOffsetY = values[Matrix.MTRANS_Y] - listY
+                        }
+                        bar.updateRecorded(config, dark, view, recording,
+                            if (dark) 0xff17181a.toInt() else Color.WHITE)
+                        sharedCanvas = canvas
+                        sharedGlass = bar
+                        sharedArea = Rect(0, -pad, layout[2], height - pad)
                         contentCanvas = canvas
-                        contentGlass = this
+                        contentGlass = bar.surfaces[0]
+                    } else if (emoji) {
+                        // Independent of the capsule draw order: the glyph must
+                        // follow its glass by exactly the same right margin.
+                        emojiShiftX = -BilibiliCommentBarGlass.sidePaddingPx(
+                            view.resources.displayMetrics.density)
+                        contentCanvas = canvas
+                        contentGlass = bar.surfaces[1]
+                        contentDx = values[Matrix.MTRANS_X] - capsuleX
+                        contentDy = values[Matrix.MTRANS_Y] - capsuleY
                     }
                     adapted = true
                 }
-                if (!logged && capsule) { logged = true; report("CMP input drawn size=${width}x$height enabled=${config.enabled} outer-background=removed") }
-                if (!emojiLogged && emoji) { emojiLogged = true; report("CMP native emoji glass drawn") }
-            }.onFailure { if (!logged) { logged = true; report("CMP draw failed: $it") } }
+            }
             val old = drawing.get()
             drawing.set(adapted)
             try {
+                // A shader/RecordingCanvas failure must never swallow the
+                // native comment content in this Compose draw chain.
+                sharedCanvas?.let { canvas ->
+                    runCatching { sharedGlass?.draw(canvas, sharedArea) }
+                }
                 val canvas = contentCanvas
                 val surface = contentGlass
-                if (canvas != null && surface != null) surface.drawContent(canvas) { XposedHelpers.callMethod(scope, "drawContent") }
-                else XposedHelpers.callMethod(scope, "drawContent")
+                if (canvas != null && surface != null) {
+                    if (contentDx == 0f && contentDy == 0f) {
+                        surface.drawContent(canvas) { drawInk(canvas, 0, inkPadding, scope) }
+                    } else {
+                        // The emoji scope is translated from the shared capsule
+                        // origin. Move into that coordinate system, apply the
+                        // glass motion matrix, then return before drawing ink.
+                        val save = canvas.save()
+                        try {
+                            canvas.translate(-contentDx, -contentDy)
+                            surface.transformContent(canvas, view)
+                            canvas.translate(contentDx, contentDy)
+                            drawInk(canvas, emojiShiftX, inkPadding, scope)
+                        } finally { canvas.restoreToCount(save) }
+                    }
+                } else XposedHelpers.callMethod(scope, "drawContent")
             }
             finally { drawing.set(old) }
         }
@@ -481,14 +603,10 @@ internal object BilibiliCommentCompose {
             inputPages.clear()
             recording.discardDisplayList()
             glass?.release()
-            emojiGlass?.release()
+            glass = null
             root.clear()
             host.clear()
         }
     }
 
-    private fun report(value: String) {
-        XposedBridge.log("[LiquidTab][CommentInput] $value")
-        android.util.Log.i("LiquidTabComment", value)
-    }
 }

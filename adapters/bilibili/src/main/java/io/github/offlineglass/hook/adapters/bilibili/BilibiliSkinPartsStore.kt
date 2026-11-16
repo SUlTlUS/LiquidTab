@@ -13,8 +13,32 @@ import java.io.File
  */
 internal object BilibiliSkinPartsStore {
     private const val FILE = "liquidtab-bilibili-parts.txt"
+    private const val ICON_SCALE_FILE = "liquidtab-bilibili-icon-scale.txt"
+    const val DEFAULT_ICON_SCALE = 1.16f
+    const val MIN_ICON_SCALE = 0.80f
+    const val MAX_ICON_SCALE = 1.60f
 
     private fun file(context: Context) = File(context.noBackupFilesDir, FILE)
+    private fun iconScaleFile(context: Context) = File(context.noBackupFilesDir, ICON_SCALE_FILE)
+
+    fun iconScale(context: Context): Float = runCatching {
+        iconScaleFile(context).takeIf(File::isFile)?.readText(Charsets.UTF_8)?.toFloat()
+            ?.takeIf { it in MIN_ICON_SCALE..MAX_ICON_SCALE }
+    }.getOrNull() ?: DEFAULT_ICON_SCALE
+
+    @Synchronized
+    fun setIconScale(context: Context, value: Float) {
+        require(value in MIN_ICON_SCALE..MAX_ICON_SCALE) { "底栏图标大小超出范围" }
+        val atomic = AtomicFile(iconScaleFile(context))
+        val output = atomic.startWrite()
+        try {
+            output.write(value.toString().toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (failure: Throwable) {
+            atomic.failWrite(output)
+            throw failure
+        }
+    }
 
     fun state(context: Context): Set<String> = BilibiliSkinParts.decode(
         runCatching { file(context).takeIf(File::isFile)?.readText(Charsets.UTF_8) }.getOrNull())

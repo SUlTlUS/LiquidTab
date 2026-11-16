@@ -29,14 +29,14 @@ class BilibiliCoverUrlsTest {
     @Test fun existingResizeOperatorIsReplacedBeforeBuildingCandidates() {
         val candidates = BilibiliCoverUrls.candidates("$poster@1125w_1620h_1c.jpg")
         assertEquals(2, candidates.size)
-        assertTrue(candidates[0].endsWith("@360w_240h_1c.webp"))
+        assertTrue(candidates[0].endsWith("@360w.webp"))
         assertEquals(poster, candidates[1])
         assertFalse(candidates[0].contains("1125w"))
     }
 
     @Test fun thumbnailIsRequestedBeforeTheMultiMegabytePoster() {
         val candidates = BilibiliCoverUrls.candidates(poster)
-        assertEquals("$poster@360w_240h_1c.webp", candidates[0])
+        assertEquals("$poster@360w.webp", candidates[0])
         assertEquals(poster, candidates[1])
     }
 

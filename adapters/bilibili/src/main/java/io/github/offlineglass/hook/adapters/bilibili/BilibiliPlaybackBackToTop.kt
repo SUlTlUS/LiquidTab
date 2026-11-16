@@ -15,7 +15,7 @@ import de.robv.android.xposed.XposedBridge
 import io.github.offlineglass.config.GlassConfig
 import java.util.WeakHashMap
 
-/** 9.16.1 DetailScrollButtonService owns click, visibility and Top/Down state. */
+/** The host service owns click, visibility and Top/Down state. */
 internal class BilibiliPlaybackBackToTop(private val decor: View) {
     private val buttons = LinkedHashMap<View, Button>()
 
@@ -126,10 +126,10 @@ internal class BilibiliPlaybackBackToTop(private val decor: View) {
                             if (matches) {
                                 roots[root] = Unit
                             }
-                        }.onFailure { android.util.Log.w("LiquidTabPlayback", "Back-to-top binding unavailable", it) }
+                        }
                     }
                 })
-            }.onFailure { android.util.Log.w("LiquidTabPlayback", "Back-to-top inflater hook unavailable", it) }
+            }
         }
     }
 }

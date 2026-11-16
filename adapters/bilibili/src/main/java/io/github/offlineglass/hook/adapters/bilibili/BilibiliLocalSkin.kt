@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.AtomicFile
 import android.view.View
 import java.io.File
@@ -12,6 +13,7 @@ import java.io.FileNotFoundException
 import java.io.FilterOutputStream
 import java.io.InputStream
 import java.util.WeakHashMap
+import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -22,35 +24,63 @@ internal object BilibiliLocalSkin {
         listOf("main", "channel", "dynamic", "shop", "myself").flatMap { listOf("tail_icon_$it", "tail_icon_selected_$it") }
 
     /**
-     * Every artwork read goes through a per-part switch. The switch state is
-     * resolved from the host's own files on each access: the theme page and the
-     * hooks can be loaded by different class loaders, so a cached copy here can
-     * silently keep serving a stale setting.
+     * Settings are cached for rendering and refreshed from the host's files on a
+     * worker thread. This keeps the theme UI and hook class loaders in sync
+     * without performing file I/O from navigation draw/layout callbacks.
      */
-    @Volatile private var appContext: Context? = null
-
-    private fun context(): Context? = appContext ?: runCatching {
-        Class.forName("android.app.ActivityThread")
-            .getDeclaredMethod("currentApplication").invoke(null) as? Context
-    }.getOrNull()?.also { appContext = it }
-
-    @Volatile private var lastParts: Set<String>? = null
+    @Volatile private var cachedParts: Set<String> = BilibiliSkinParts.all()
+    @Volatile private var cachedIconScale = BilibiliSkinPartsStore.DEFAULT_ICON_SCALE
+    @Volatile private var lastSettingsRefreshAt = 0L
+    @Volatile private var settingsGeneration = 0L
     @Volatile var partsRevision = 0
         private set
+    private val settingsExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "LiquidTab-BilibiliSettings").apply { isDaemon = true }
+    }
 
-    /**
-     * Bumped whenever the on-disk switches change. The host caches a navigation
-     * snapshot, so it needs an explicit invalidation even though the artwork
-     * getters themselves already read the switches on every access.
-     */
-    internal fun partEnabled(part: String): Boolean {
-        val context = context() ?: return true
-        val state = BilibiliSkinPartsStore.state(context)
-        if (lastParts != state) {
-            lastParts = state
+    /** Hot rendering paths read memory only; persisted settings are polled off the UI thread. */
+    fun iconScale(): Float = cachedIconScale
+
+    internal fun partEnabled(part: String): Boolean =
+        BilibiliSkinParts.enabled(cachedParts, part)
+
+    fun updateSettings(enabled: Set<String>, iconScale: Float) {
+        if (iconScale !in BilibiliSkinPartsStore.MIN_ICON_SCALE..BilibiliSkinPartsStore.MAX_ICON_SCALE) return
+        settingsGeneration++
+        if (cachedParts != enabled) {
+            cachedParts = enabled
             partsRevision++
         }
-        return BilibiliSkinParts.enabled(state, part)
+        cachedIconScale = iconScale
+        views.keys.forEach { it.postInvalidateOnAnimation() }
+    }
+
+    @Synchronized
+    fun refreshSettingsAsync(context: Context) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSettingsRefreshAt < 750L) return
+        lastSettingsRefreshAt = now
+        val generation = settingsGeneration
+        val app = context.applicationContext ?: context
+        settingsExecutor.execute {
+            val enabled = BilibiliSkinPartsStore.state(app)
+            val iconScale = BilibiliSkinPartsStore.iconScale(app)
+            if (generation == settingsGeneration) {
+                var changed = false
+                if (cachedParts != enabled) {
+                    cachedParts = enabled
+                    partsRevision++
+                    changed = true
+                }
+                if (cachedIconScale != iconScale) {
+                    cachedIconScale = iconScale
+                    changed = true
+                }
+                if (changed) Handler(Looper.getMainLooper()).post {
+                    views.keys.forEach { it.postInvalidateOnAnimation() }
+                }
+            }
+        }
     }
 
     data class Artwork(val name: String, private val images: Map<String, Bitmap>) {
@@ -74,11 +104,11 @@ internal object BilibiliLocalSkin {
 
     fun request(view: View) {
         views[view] = Unit
-        if (appContext == null) appContext = view.context.applicationContext ?: view.context
         if (requested) return
         requested = true
         val current = revision
         val context = view.context.applicationContext ?: view.context
+        refreshSettingsAsync(context)
         Thread({
             val result = read(context)
             Handler(Looper.getMainLooper()).post { if (revision == current && result != null) publish(result) }

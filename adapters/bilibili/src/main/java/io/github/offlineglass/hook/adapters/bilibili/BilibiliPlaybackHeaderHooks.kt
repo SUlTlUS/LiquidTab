@@ -17,7 +17,7 @@ import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 
-/** 9.16.1 portrait detail tabs and the adjacent native Compose danmaku pill. */
+/** Portrait detail tabs and the adjacent native Compose danmaku pill. */
 internal object BilibiliPlaybackHeaderHooks {
     private val sessions = WeakHashMap<Activity, Session>()
     private val inputs = WeakHashMap<View, Boolean>()
@@ -125,7 +125,6 @@ internal object BilibiliPlaybackHeaderHooks {
                 ready = chrome?.update(config) ?: true
             }.onFailure {
                 chrome?.restore(); chrome = null; failed = true
-                report("native header retained: $it")
             }
             // Our own padding/constraint changes need one layout before drawing.
             // Cancelling this pre-draw schedules that traversal without a timer.
@@ -175,7 +174,6 @@ internal object BilibiliPlaybackHeaderHooks {
             inputs[input] = true
             input.invalidate()
             BilibiliComposeInsets.requestContentMeasure(input)
-            report("attached native tabs/danmaku; awaiting content inset")
         }
 
         fun requestScan() { nextScan = 0L }
@@ -285,7 +283,6 @@ internal object BilibiliPlaybackHeaderHooks {
                 if (unsettledLayouts >= 3 && allowOverlay) {
                     allowOverlay = false
                     overlayActive = false
-                    report("retaining native below-header layout after repeated inset rewrites")
                 }
                 return ++cancelledFrames > 4
             }
@@ -359,10 +356,5 @@ internal object BilibiliPlaybackHeaderHooks {
             view.clipToPadding = clip
             return changed
         }
-    }
-
-    private fun report(message: String) {
-        XposedBridge.log("[LiquidTab][PlaybackHeader] $message")
-        android.util.Log.i("LiquidTabPlayback", message)
     }
 }

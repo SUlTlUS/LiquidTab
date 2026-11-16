@@ -19,6 +19,7 @@ internal object BilibiliSkinExtrasStore {
     private const val DIRECTORY = "liquidtab-bilibili-extras"
     private const val MINE_FALLBACK = "liquidtab-bilibili-mine-static"
     private const val META = "mine_loop"
+    private const val MAX_ASSET_BYTES = 16 * 1024 * 1024
 
     private fun folder(context: Context, key: String): File {
         require(BilibiliSkinIndex.validKey(key)) { "无效的皮肤记录" }
@@ -43,6 +44,13 @@ internal object BilibiliSkinExtrasStore {
         if (asset !in BilibiliThemeExtras.ASSETS) return null
         val file = File(folder(context, key), asset)
         return "file://${file.absolutePath}".takeIf { file.isFile && file.length() > 0L }
+    }
+
+    fun bytes(context: Context, key: String, asset: String): ByteArray? {
+        if (asset !in BilibiliThemeExtras.ASSETS) return null
+        val file = File(folder(context, key), asset)
+        if (!file.isFile || file.length() !in 1..MAX_ASSET_BYTES.toLong()) return null
+        return runCatching { file.readBytes() }.getOrNull()
     }
 
     fun loop(context: Context, key: String): Boolean = runCatching {

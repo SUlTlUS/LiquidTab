@@ -4,15 +4,44 @@ import android.view.View
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * This module is shrunk with -adaptclassstrings: a literal that looks like a
+ * Compose class name is rewritten to the module's own obfuscated name (e.g.
+ * TextKt -> al2). Build the names at runtime so the host's real classes are
+ * resolved instead of a stub from the module dex.
+ */
+private fun composeClass(vararg parts: String): String = parts.joinToString(".")
 
 /** Applies the current glass palette to the home SearchBox's native Text. */
 internal object BilibiliHomeKeywordContrast {
     private const val HOME_ROW_ID = "top_bar_collapsible"
+    private const val COMPOSER = "androidx.compose.runtime.Composer"
+    private const val COMPOSITION_LOCAL = "androidx.compose.runtime.CompositionLocal"
+    private const val LOCAL_VIEW = "androidx.compose.ui.platform.AndroidCompositionLocals_androidKt"
     private var state: PaletteState? = null
+    private var installAttempts = 0
+
+    private data class TextContract(
+        val method: Method, val composerIndex: Int, val colorIndex: Int,
+        val changedIndex: Int, val staticIndex: Int,
+    )
+
+    private data class ComposeHelpers(
+        val consume: Method, val locals: List<Any>,
+        val resolved: java.util.concurrent.atomic.AtomicReference<Any?> =
+            java.util.concurrent.atomic.AtomicReference(),
+    )
 
     fun update(row: View, dark: Boolean?) {
+        // Installing at handleLoadPackage can lose a race with a lazily loaded
+        // Compose dex. Retry from the first row that actually needs the palette.
+        if (state == null && installAttempts < 6) {
+            installAttempts++
+            runCatching { row.context.classLoader?.let(::install) }
+        }
         val palette = state ?: return
         val color = when (dark) {
             true -> BilibiliVisualPolicy.DARK_FOREGROUND
@@ -25,103 +54,126 @@ internal object BilibiliHomeKeywordContrast {
     fun install(loader: ClassLoader) {
         if (state != null) return
         runCatching {
-            val composer = Class.forName("androidx.compose.runtime.Composer", false, loader)
-            val callback = Class.forName("kotlin.jvm.functions.Function1", false, loader)
-            val searchBox = findSearchBoxMethod(loader, composer, callback)
-            val text = Class.forName("androidx.compose.material3.TextKt", false, loader)
-                .declaredMethods.firstOrNull { method ->
-                    val args = method.parameterTypes
-                    method.name.startsWith("Text-") && args.size == 22 &&
-                        args[0] == String::class.java && args[2] == Long::class.javaPrimitiveType &&
-                        args[18] == composer && args[19] == Int::class.javaPrimitiveType
-                } ?: error("Material3 Text composable not found")
-            val localType = Class.forName("androidx.compose.runtime.CompositionLocal", false, loader)
-            val consume = composer.getMethod("consume", localType)
-            val localView = Class.forName("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt", false, loader)
-                .getDeclaredMethod("getLocalView").invoke(null)
-            val palette = PaletteState(loader)
-            val searchDepth = ThreadLocal<Int>()
-            val searchHook = XposedBridge.hookMethod(searchBox, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    searchDepth.set((searchDepth.get() ?: 0) + 1)
-                }
-
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val depth = searchDepth.get() ?: return
-                    if (depth == 1) searchDepth.remove() else searchDepth.set(depth - 1)
-                }
-            })
-            try {
-                XposedBridge.hookMethod(text, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (searchDepth.get() == null) return
-                        val foreground = runCatching {
-                            val view = consume.invoke(param.args[18], localView) as? View ?: return
-                            val id = view.biliId(HOME_ROW_ID)
-                            if (id == View.NO_ID) return
-                            val row = generateSequence(view) { it.parent as? View }.firstOrNull { it.id == id } ?: return
-                            palette.get(row)
-                        }.getOrNull() ?: return
-                        // Compose sRGB colors store the ARGB value in the high word.
-                        param.args[2] = foreground.toLong() shl 32
-                        // Let Text re-check the color when its caller's theme did
-                        // not change. Two marks must be cleared: the compare bits
-                        // (args[19] bits 7-8 for the color parameter) AND the
-                        // caller's static marker (args[21] bit 2) -- a static mark
-                        // short-circuits the compare and would silently ignore
-                        // the substituted color.
-                        param.args[19] = (param.args[19] as Int) and (7 shl 7).inv()
-                        param.args[21] = (param.args[21] as Int) and (1 shl 2).inv()
+            val intType = Int::class.javaPrimitiveType
+            val longType = Long::class.javaPrimitiveType
+            // The host ships Compose in more than one dex. Comparing Class
+            // objects resolved from different lookups is unreliable, so match
+            // the compiled layout by name and resolve every helper through the
+            // ClassLoader that defined the matched Composer parameter.
+            val textClass = Class.forName(
+                composeClass("androidx", "compose", "material3", "TextKt"), false, loader,
+            )
+            val declared = textClass.declaredMethods
+            // R8 can rename both the file class (9.19 resolves this name to
+            // "al2") and the Text-* methods. The compiled parameter layout is
+            // the only stable contract, so never filter on method names.
+            val candidates = declared.filter { method ->
+                java.lang.reflect.Modifier.isStatic(method.modifiers) &&
+                    method.returnType == Void.TYPE && method.parameterTypes.size >= 6
+            }
+            val contracts = candidates.mapNotNull { method ->
+                val types = method.parameterTypes
+                if (types[0].name != "java.lang.String") return@mapNotNull null
+                val composerIndex = types.indexOfFirst { it.name == COMPOSER }
+                if (composerIndex < 3) return@mapNotNull null
+                // Color is an inline value class compiled to a primitive long;
+                // it is the first long in every String overload.
+                val colorIndex = types.indexOfFirst { it == longType }
+                if (colorIndex < 0 || colorIndex >= composerIndex) return@mapNotNull null
+                if (types.getOrNull(composerIndex + 1) != intType ||
+                    types.getOrNull(composerIndex + 3) != intType) return@mapNotNull null
+                TextContract(method, composerIndex, colorIndex, composerIndex + 1, composerIndex + 3)
+            }
+            if (contracts.isEmpty()) {
+                declared.filter { it.parameterTypes.any { type -> type.name == COMPOSER } }
+                    .take(3).forEach { method ->
                     }
-                })
-            } catch (error: Throwable) {
-                searchHook.unhook()
-                throw error
+                error("Material3 Text composable not found")
             }
+            val primaryLoader = contracts.first().method
+                .parameterTypes[contracts.first().composerIndex].classLoader ?: loader
+            val palette = PaletteState(primaryLoader)
+            val helpers = mutableMapOf<ClassLoader, ComposeHelpers>()
+            val hits = AtomicInteger()
+            var hooked = 0
+            for (contract in contracts) {
+                val composerClass = contract.method.parameterTypes[contract.composerIndex]
+                val ownerLoader = composerClass.classLoader ?: loader
+                val helper = helpers.getOrPut(ownerLoader) {
+                    val localType = Class.forName(COMPOSITION_LOCAL, false, ownerLoader)
+                    val localsClass = Class.forName(LOCAL_VIEW, false, ownerLoader)
+                    // 9.19 renames this holder and its getLocalView accessor.
+                    // The static CompositionLocal fields survive; pick the one
+                    // whose consumed value is an android.view.View at runtime.
+                    val locals = localsClass.declaredFields.filter { field ->
+                        java.lang.reflect.Modifier.isStatic(field.modifiers) &&
+                            localType.isAssignableFrom(field.type)
+                    }.mapNotNull { field ->
+                        runCatching { field.isAccessible = true; field.get(null) }.getOrNull()
+                    }
+                    ComposeHelpers(composerClass.getMethod("consume", localType), locals)
+                }
+                runCatching {
+                    XposedBridge.hookMethod(contract.method, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val composer = param.args[contract.composerIndex]
+                            val local = helper.resolved.get() ?: helper.locals.firstOrNull { candidate ->
+                                runCatching { helper.consume.invoke(composer, candidate) }.getOrNull() is View
+                            }?.also(helper.resolved::set) ?: return
+                            val foreground = runCatching {
+                                val view = helper.consume.invoke(composer, local) as? View ?: return
+                                val id = view.biliId(HOME_ROW_ID)
+                                if (id == View.NO_ID) return
+                                val row = generateSequence(view) { it.parent as? View }
+                                    .firstOrNull { it.id == id } ?: return
+                                palette.get(row)
+                            }.getOrNull() ?: return
+                            // Compose sRGB colors store the ARGB value in the high word.
+                            param.args[contract.colorIndex] = foreground.toLong() shl 32
+                            // Let Text re-check the color when its caller's theme did
+                            // not change. Both the compare bits and the caller's
+                            // static marker must be cleared.
+                            param.args[contract.changedIndex] =
+                                (param.args[contract.changedIndex] as Int) and (7 shl 7).inv()
+                            param.args[contract.staticIndex] =
+                                (param.args[contract.staticIndex] as Int) and (1 shl 2).inv()
+                        }
+                    })
+                    hooked++
+                }.onFailure {
+                }
+            }
+            if (hooked == 0) error("no Material3 Text overload hooked")
+            installAttempts = 6
             state = palette
-        }.onFailure { XposedBridge.log("[LiquidTab][TopBar] home keyword color unavailable: $it") }
-    }
-
-    /**
-     * The host's search-box composable is `static void b(String, Color,
-     * Function1, Composer, int)`. Color is an inline value class, so the
-     * compiled parameter is a primitive long, and the obfuscated class name
-     * changes between host releases. Resolve the method by signature over the
-     * short class names of the home widget packages instead.
-     */
-    private fun findSearchBoxMethod(loader: ClassLoader, composer: Class<*>, callback: Class<*>): Method {
-        val signature = arrayOf(
-            String::class.java, Long::class.javaPrimitiveType!!, callback,
-            composer, Int::class.javaPrimitiveType!!,
-        )
-        val packages = listOf(
-            "tv.danmaku.bili.khome.widget.topbar",
-            "tv.danmaku.bili.khome.widget",
-        )
-        val names = ('a'..'z').map(Char::toString) +
-            ('a'..'z').flatMap { first -> ('a'..'z').map { "$first$it" } }
-        for (pkg in packages) for (name in names) {
-            val type = runCatching { Class.forName("$pkg.$name", false, loader) }.getOrNull() ?: continue
-            val match = type.declaredMethods.firstOrNull { method ->
-                Modifier.isStatic(method.modifiers) && method.returnType == Void.TYPE &&
-                    method.parameterTypes.contentEquals(signature)
-            }
-            if (match != null) {
-                XposedBridge.log("[LiquidTab][TopBar] home keyword composable resolved: ${type.name}")
-                return match
-            }
         }
-        error("search box composable not found in ${packages.first()}")
     }
 
     private class PaletteState(loader: ClassLoader) {
         private val states = WeakHashMap<View, Any>()
-        private val stateType = Class.forName("androidx.compose.runtime.MutableState", false, loader)
-        private val policy = Class.forName("androidx.compose.runtime.SnapshotMutationPolicy", false, loader)
-        private val create = Class.forName("androidx.compose.runtime.SnapshotStateKt", false, loader)
-            .getMethod("mutableStateOf\$default", Any::class.java, policy, Int::class.javaPrimitiveType, Any::class.java)
-        private val read = stateType.getMethod("getValue")
-        private val write = stateType.getMethod("setValue", Any::class.java)
+        private val stateType = Class.forName(
+            composeClass("androidx", "compose", "runtime", "MutableState"), false, loader,
+        )
+        private val policy = Class.forName(
+            composeClass("androidx", "compose", "runtime", "SnapshotMutationPolicy"), false, loader,
+        )
+        private val snapshot = Class.forName(
+            composeClass("androidx", "compose", "runtime", "SnapshotStateKt"), false, loader,
+        )
+        // Accessor names are obfuscated too; match the compiled signatures.
+        private val create = snapshot.declaredMethods.firstOrNull { method ->
+            val types = method.parameterTypes
+            java.lang.reflect.Modifier.isStatic(method.modifiers) && types.size == 4 &&
+                types[0] == Any::class.java && policy.isAssignableFrom(types[1]) &&
+                types[2] == Int::class.javaPrimitiveType && types[3] == Any::class.java
+        } ?: error("mutableStateOf default not found")
+        private val read = stateType.methods.firstOrNull { method ->
+            method.parameterTypes.isEmpty() && method.returnType == Any::class.java
+        } ?: error("State.getValue not found")
+        private val write = stateType.methods.firstOrNull { method ->
+            method.parameterTypes.contentEquals(arrayOf(Any::class.java)) &&
+                method.returnType == Void.TYPE
+        } ?: error("MutableState.setValue not found")
 
         private fun forRow(row: View): Any = states.getOrPut(row) { checkNotNull(create.invoke(null, null, null, 2, null)) }
 

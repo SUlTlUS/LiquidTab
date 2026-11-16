@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Matrix
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -44,6 +45,9 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
     }
     private var foreground: RenderNode? = null
     private var recordingForeground = false
+    private val capsuleClip = Path()
+    private val capsuleRect = RectF()
+    private var loggedCapsuleClip = false
     private var searchBackground: Pair<View, Drawable>? = null
     private var lastScan = -250L
     private var nativeCategorySearch: View? = null
@@ -76,13 +80,11 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
             val controls = runCatching { discover(nativeCategory) }.getOrElse {
                 if (!loggedContractFailure) {
                     loggedContractFailure = true
-                    XposedBridge.log("[LiquidTab][TopBar] Split row contract unavailable: ${it.javaClass.simpleName}")
                 }
                 emptyList()
             }
             if (controls.isNotEmpty() && !loggedControls) {
                 loggedControls = true
-                XposedBridge.log("[LiquidTab][TopBar] Split row categories=$categories surfaces=${controls.size}")
             }
             if (parts.map { it.control } != controls) {
                 val previous = parts.associateBy { it.control.id }
@@ -142,6 +144,26 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
     override fun refreshBackdrop() = invalidateSelf()
     fun refreshGeometry() { lastScan = -250L }
 
+    /**
+     * Union of every split capsule in row coordinates, for the row's outline
+     * clip. A ViewOutlineProvider can describe only ONE rounded rect, so
+     * clipping to the category capsule alone cuts the native search button
+     * off the right edge: it reappears only while a press starts the
+     * foreground replay, which clips to the exact capsule union in
+     * [finishForeground]. Keep the outline wide enough for both capsules.
+     */
+    fun contentClipBounds(): Rect? {
+        val merged = Rect()
+        var found = false
+        for ((control, _) in parts) {
+            val bounds = control.bounds
+            if (bounds.width() <= 0 || bounds.height() <= 0) continue
+            if (found) merged.union(bounds)
+            else { merged.set(bounds); found = true }
+        }
+        return merged.takeIf { found }
+    }
+
     override fun beginForeground(canvas: Canvas): Canvas? {
         if (recordingForeground || !canvas.isHardwareAccelerated ||
             parts.none { it.surface.motionActive || it.control.foregroundDx != 0 } ||
@@ -162,6 +184,24 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         val save = canvas.save()
         try {
             canvas.translate(row.scrollX.toFloat(), row.scrollY.toFloat())
+            // Moving ink is replayed from a separate RenderNode. The row's
+            // ViewOutlineProvider clip is not re-applied to that replay while
+            // the tab strip scrolls, so the labels get a straight rectangular
+            // cut and only snap back to the pill's arc after the fling stops.
+            // Clip the replay itself to the union of the capsule outlines.
+            capsuleClip.rewind()
+            for ((control, _) in parts) {
+                val bounds = control.bounds
+                if (bounds.width() <= 0 || bounds.height() <= 0) continue
+                capsuleRect.set(bounds)
+                capsuleClip.addRoundRect(
+                    capsuleRect, bounds.height() / 2f, bounds.height() / 2f, Path.Direction.CW,
+                )
+            }
+            if (!capsuleClip.isEmpty) canvas.clipPath(capsuleClip)
+            if (!loggedCapsuleClip) {
+                loggedCapsuleClip = true
+            }
             val stationary = canvas.save()
             for ((control, surface) in parts) {
                 if (surface.motionActive || control.foregroundDx != 0) canvas.clipOutRect(control.ink)
@@ -170,8 +210,9 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
             canvas.restoreToCount(stationary)
             for ((control, surface) in parts) {
                 if (surface.motionActive || control.foregroundDx != 0) surface.drawContent(canvas) {
-                    canvas.translate(control.foregroundDx.toFloat(), 0f)
+                    // Keep the clip in row coordinates; only the content moves.
                     canvas.clipRect(control.ink)
+                    canvas.translate(control.foregroundDx.toFloat(), 0f)
                     canvas.drawRenderNode(node)
                 }
             }
