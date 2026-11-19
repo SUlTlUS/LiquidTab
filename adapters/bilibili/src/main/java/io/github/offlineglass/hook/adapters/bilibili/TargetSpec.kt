@@ -12,4 +12,6 @@ internal val targetSpec: TargetSpec = TargetSpec("bilibili", "tv.danmaku.bili", 
             textHints = setOf("首页", "关注", "会员购", "我的"),
             entryLabels = listOf("首页", "动态", "发布", "会员购", "我的"),
             preferredSlots = 5..5, supportsPostButton = true, defaultAccentColor = -298343,
-            supportsPageHookSwitches = true)
+            supportsPageHookSwitches = true,
+            supportsSearchHookSwitch = true,
+            supportsFavoritesHookSwitch = true)

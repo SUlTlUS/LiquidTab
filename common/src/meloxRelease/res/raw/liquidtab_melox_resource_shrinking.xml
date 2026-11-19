@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- LiquidTab MeloX hosts explicitly use FontFamily.Default. Keep the library's
-     original font in source, but omit it from these optimized APKs. SF symbols
-     use sf_pro_subset and must remain available. -->
-<resources xmlns:tools="http://schemas.android.com/tools"
-    tools:discard="@font/mi_lan_pro,@font/mi_lan_pro_vf" />

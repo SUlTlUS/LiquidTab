@@ -11,7 +11,6 @@ import android.view.ViewGroup
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.util.WeakHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Draw-time text correction also covers native Compose paragraphs, without changing models. */
 internal object BilibiliTopBarContrast {
@@ -21,9 +20,6 @@ internal object BilibiliTopBarContrast {
     private val homeScopes = ThreadLocal<ArrayDeque<Boolean>>()
     private val entered = ThreadLocal<ArrayDeque<View>>()
     private val manualDensity = ThreadLocal<Float>()
-    private val indicatorHits = AtomicInteger()
-    private val textHits = AtomicInteger()
-    private val outsideHits = AtomicInteger()
     private var installed = false
 
     fun darkScope(): Boolean? = scopes.get()?.lastOrNull()
@@ -98,31 +94,13 @@ internal object BilibiliTopBarContrast {
         val saved = WeakHashMap<XC_MethodHook.MethodHookParam, Pair<Paint, Int>>()
         val hook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                val dark = scopes.get()?.lastOrNull()
+                val dark = scopes.get()?.lastOrNull() ?: return
                 val paint = param.args.lastOrNull() as? Paint ?: return
-                if (dark == null) {
-                    // A Compose paragraph can be replayed outside the row's
-                    // dispatch scope. Record short neutral texts so a flaky
-                    // hotword can be diagnosed from logcat alone.
-                    val raw = param.args.getOrNull(0) as? CharSequence
-                    if (raw != null && raw.isNotEmpty() && raw.length <= 20 && outsideHits.get() < 20) {
-                    }
-                    return
-                }
                 val native = paint.color
                 val home = homeScopes.get()?.lastOrNull() == true
                 var corrected = BilibiliVisualPolicy.topBarText(native, dark)
                 if (home && corrected == native && dark) {
                     corrected = BilibiliVisualPolicy.homeKeywordText(native, dark)
-                }
-                if (home && textHits.get() < 25) {
-                    val hit = textHits.incrementAndGet()
-                    val raw = param.args.getOrNull(0)
-                    val label = when (raw) {
-                        is CharSequence -> raw.toString().take(20)
-                        is CharArray -> String(raw).take(20)
-                        else -> raw?.javaClass?.simpleName ?: "?"
-                    }
                 }
                 if (paint.shader != null || paint.colorFilter != null) return
                 if (corrected == native) return

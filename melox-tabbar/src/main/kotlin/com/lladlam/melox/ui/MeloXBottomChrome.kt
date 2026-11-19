@@ -85,7 +85,6 @@ internal fun MeloXBottomChrome(
     showSearch: Boolean = true,
     animateSearchVisibility: Boolean = false,
 ) {
-    val tabsBackdrop = rememberLayerBackdrop()
     val dockScope = rememberCoroutineScope()
     val searchReveal = remember {
         Animatable(if (animateSearchVisibility) 0f else if (showSearch) 1f else 0f)

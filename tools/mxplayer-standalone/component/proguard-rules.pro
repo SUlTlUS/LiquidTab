@@ -1,0 +1,6 @@
+-keep class io.github.liquidtab.mxplayer.BottomGlass { public static void attach(android.app.Activity); }
+-repackageclasses io.github.liquidtab.mxplayer.internal
+-keepattributes InnerClasses,EnclosingMethod,Signature
+-dontwarn kotlin.reflect.**
+-dontwarn java.lang.invoke.MethodHandle
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement

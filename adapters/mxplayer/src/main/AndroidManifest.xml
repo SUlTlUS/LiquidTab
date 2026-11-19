@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
-    <!-- MX draws native icons and has no remote artwork or mini-player. -->
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
-</manifest>

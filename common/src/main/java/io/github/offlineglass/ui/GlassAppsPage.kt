@@ -73,10 +73,18 @@ private fun GlassAppDetail(target: TargetSpec, settings: ManagerSettings, paddin
                 trailing = { ManagerGlassToggle("播放页 Hook", config.pageHooks.playback) { value ->
                     actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(playback = value)))
                 } })
+            if (target.supportsSearchHookSwitch) Ios27ListRow("搜索页 Hook", subtitle = "搜索页顶栏胶囊、分类筛选及渐进模糊效果",
+                trailing = { ManagerGlassToggle("搜索页 Hook", config.pageHooks.search) { value ->
+                    actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(search = value)))
+                } })
+            if (target.supportsFavoritesHookSwitch) Ios27ListRow("收藏夹页 Hook", subtitle = "收藏夹页双行胶囊顶栏、渐进模糊及列表延伸效果",
+                trailing = { ManagerGlassToggle("收藏夹页 Hook", config.pageHooks.favorites) { value ->
+                    actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(favorites = value)))
+                } })
         } }
         if (target.key == "bilibili") item("search-blur") { ManagerGlassSection(
             title = "顶栏渐进模糊",
-            footer = "适用于首页、关注页和搜索页。ColorOS 原生模糊不可用时，自动回退到软件模糊。",
+            footer = "适用于首页、关注页、搜索页和收藏夹页。ColorOS 原生模糊不可用时，自动回退到软件模糊。",
         ) {
             val blur = config.searchBlur
             for (mode in SearchBlurMode.entries) {

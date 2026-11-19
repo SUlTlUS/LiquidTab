@@ -25,6 +25,7 @@ internal object BilibiliPlaybackHeaderHooks {
 
     fun install(loader: ClassLoader) {
         BilibiliPlaybackBackToTop.install()
+        BilibiliPlaybackPlaylistGlass.install()
         XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val activity = param.thisObject as? Activity ?: return
@@ -153,6 +154,7 @@ internal object BilibiliPlaybackHeaderHooks {
         private val fields = listOf(Surface(input))
         private val tabChrome = BilibiliPlaybackTabs(tabs)
         private val backToTop = BilibiliPlaybackBackToTop(page.rootView)
+        private val floatingPlaylist = BilibiliPlaybackPlaylistGlass(page.rootView)
         private val feeds = WeakHashMap<ViewGroup, Padding>()
         private val compose = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
         private val appliedCompose = WeakHashMap<View, Int>()
@@ -277,6 +279,7 @@ internal object BilibiliPlaybackHeaderHooks {
             tabChrome.update(config, dark, pager)
             val backdrop = feeds.keys.firstOrNull(::visibleOwner) ?: compose.firstOrNull(::visibleOwner) ?: pager
             backToTop.update(config, dark, backdrop)
+            floatingPlaylist.update(config, dark, backdrop)
             if (changed) {
                 // New pages/measure passes are normal, not native rewrites.
                 unsettledLayouts = if (rewritten) unsettledLayouts + 1 else 0
@@ -303,6 +306,7 @@ internal object BilibiliPlaybackHeaderHooks {
             fields.forEach { it.restore() }
             tabChrome.restore()
             backToTop.restore()
+            floatingPlaylist.restore()
             pager.requestLayout(); input.invalidate()
             BilibiliComposeInsets.requestContentMeasure(input)
         }

@@ -41,8 +41,7 @@ for flavor, metadata in builds.items():
     with ZipFile(apk) as archive:
         for scope in ['assets/xposed_scope', 'META-INF/xposed/scope.list']:
             assert archive.read(scope).decode().split() == targets, (flavor, scope)
-        entry = ('io.github.offlineglass.hook.adapters.mxplayer.MxPlayerEntry' if flavor == 'mxplayer'
-                 else 'io.github.offlineglass.hook.HookEntry')
+        entry = 'io.github.offlineglass.hook.HookEntry'
         assert archive.read('assets/xposed_init').decode().split() == [entry]
         dex = b''.join(archive.read(n) for n in archive.namelist() if n.endswith('.dex'))
         for member in members:
@@ -53,13 +52,6 @@ for flavor, metadata in builds.items():
         assert (b'Lcom/lladlam/melox/' in dex) == (metadata.get('melox') == 'true')
         if metadata.get('melox') == 'true':
             assert archive.read('META-INF/melox-tabbar/provenance.json')
-        if flavor == 'mxplayer':
-            prefix = 'MxPlayer'
-            assert f'Lio/github/offlineglass/hook/adapters/{flavor}/{prefix}MeloXHost;'.encode() in dex
-            assert f'Lio/github/offlineglass/hook/adapters/{flavor}/{prefix}Entry;'.encode() in dex
-            for name in archive.namelist():
-                if name.endswith('.dex'):
-                    assert not any(c.startswith('Lde/robv/android/xposed/') for c in defined_classes(archive.read(name)))
         assert (b'Lcom/better/heybox/MainModule;' in dex) == ('heybox' in members)
         if 'heybox' in members:
             assert 'GPL-3.0-or-later' in archive.read('assets/BetterHeybox-SOURCE.txt').decode()

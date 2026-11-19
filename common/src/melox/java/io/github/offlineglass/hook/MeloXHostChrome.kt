@@ -82,6 +82,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
             host.drawMeloXPanelDecoration(drawContext.canvas.nativeCanvas, size.width, size.height)
         }
     } else null
+    private val hostOrigin = IntArray(2)
     private val backdrop = object : Backdrop {
         override val isCoordinatesDependent = true
         override fun DrawScope.drawBackdrop(
@@ -90,11 +91,11 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
             generation
             if (coordinates?.isAttached != true) return
             val reader = coordinates.localToWindow(Offset.Zero)
-            val origin = IntArray(2).also(host::getLocationInWindow)
+            host.getLocationInWindow(hostOrigin)
             val canvas = drawContext.canvas.nativeCanvas
             val save = canvas.save()
             try {
-                canvas.translate(origin[0] - reader.x, origin[1] - reader.y)
+                canvas.translate(hostOrigin[0] - reader.x, hostOrigin[1] - reader.y)
                 host.drawMeloXBackdrop(canvas)
             } finally { canvas.restoreToCount(save) }
         }

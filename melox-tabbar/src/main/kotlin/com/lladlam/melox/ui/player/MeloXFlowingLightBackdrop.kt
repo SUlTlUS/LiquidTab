@@ -273,7 +273,11 @@ internal fun MeloXFlowingLightBackdrop(
             // Freeze in step with the music. A backdrop bound to a track pauses
             // with it; pages that render this without a media id (playlist
             // covers, dead scenes) keep drifting.
-            if (mediaId != null && !sample.isPlaying) continue
+            if (mediaId != null && !sample.isPlaying) {
+                delay(250L)
+                lastRenderNanos = 0L
+                continue
+            }
             // Shape follows the music only when a real beat analysis exists.
             // Otherwise the mesh drifts at a constant speed instead of tracking
             // the synthetic playback clock, so its brightness never pulses.

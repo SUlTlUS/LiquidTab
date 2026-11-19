@@ -114,6 +114,7 @@ internal class NeteaseMeloXHost(
     val sourceAttached: Boolean get() = navigation.isAttachedToWindow
     private val overlay: ComposeView
     private val changedRules = mutableListOf<Pair<View, IntArray>>()
+    private val nativeOrigin = IntArray(2)
     private val backdrop = object : Backdrop {
         override val isCoordinatesDependent = true
         override fun DrawScope.drawBackdrop(
@@ -123,11 +124,11 @@ internal class NeteaseMeloXHost(
             generation
             if (!node.hasDisplayList() || coordinates == null || !coordinates.isAttached) return
             val position = coordinates.localToWindow(Offset.Zero)
-            val origin = IntArray(2).also(native::getLocationInWindow)
+            native.getLocationInWindow(nativeOrigin)
             val canvas = drawContext.canvas.nativeCanvas
             if (!canvas.isHardwareAccelerated) return
             val checkpoint = canvas.save()
-            canvas.translate(origin[0] - position.x, origin[1] - position.y)
+            canvas.translate(nativeOrigin[0] - position.x, nativeOrigin[1] - position.y)
             canvas.drawRenderNode(node)
             canvas.restoreToCount(checkpoint)
         }

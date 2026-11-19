@@ -13,6 +13,7 @@ def inspect(apk, root):
     fonts = []
     with ZipFile(apk) as archive:
         assert archive.read('META-INF/melox-tabbar/provenance.json'), 'Missing MeloX provenance'
+        assert archive.read('META-INF/melox-tabbar/LICENSE-MaterialDesignIcons'), 'Missing Material Design Icons license'
         for entry in archive.infolist():
             if entry.filename.endswith(('.ttf', '.otf', '.ttc')):
                 fonts.append({
@@ -22,7 +23,7 @@ def inspect(apk, root):
                     'sha256': hashlib.sha256(archive.read(entry)).hexdigest(),
                 })
     assert all(font['sha256'] != full_font for font in fonts), 'Unused full Mi Lan font still packaged'
-    assert any(font['sha256'] == symbol_font for font in fonts), 'Required SF symbol font was removed'
+    assert all(font['sha256'] != symbol_font for font in fonts), 'Legacy SF symbol font still packaged'
     assert sum(font['bytes'] for font in fonts) < 1_000_000, 'Unexpected bundled font size regression'
     return {'apk': str(apk.resolve()), 'apkBytes': apk.stat().st_size, 'fonts': fonts}
 

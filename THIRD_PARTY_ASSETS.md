@@ -1,7 +1,9 @@
 # Third-party and supplied visual assets
 
 Current builds consume LiquidGlass UI 2.0 from `../liquidglass_sketch/dist/maven`.
-The navigation artifact carries the MeloX fonts, artwork and META-INF attribution.
+The navigation artifact carries MeloX artwork and Google Material Design Icons
+vector paths. It uses system fonts by default and includes the icons' Apache 2.0
+license in `META-INF/melox-tabbar/LICENSE-MaterialDesignIcons`.
 The local snapshot below is retained as historical source, not a second runtime.
 
 `melox-tabbar/` is copied from the local liquidglass_sketch extraction of

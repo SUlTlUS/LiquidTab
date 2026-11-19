@@ -183,6 +183,10 @@ private class VirtualNavigationProxy(
         val id = resources.getIdentifier(name, "string", context.packageName)
         if (id != 0) runCatching { resources.getString(id) }.getOrNull() else null
     }.toSet()
+    private val requiredResolvedCount = resolveLabels(profile.requiredLabelResourceNames).size
+    private val childIdMethod by lazy(LazyThreadSafetyMode.NONE) {
+        AccessibilityNodeInfo::class.java.getDeclaredMethod("getChildId", Int::class.javaPrimitiveType).apply { isAccessible = true }
+    }
 
     fun refresh(force: Boolean = false): Boolean {
         val now = SystemClock.uptimeMillis()
@@ -211,7 +215,7 @@ private class VirtualNavigationProxy(
             VirtualNavigationRowPolicy.valid(row.map { it.bounds.geometry() }, row.count { it.selected }, rootBounds.geometry(),
                 resources.displayMetrics.density, profile.minSlots, profile.maxSlots) &&
                 (required.isEmpty() && profile.requiredLabelResourceNames.isEmpty() ||
-                    resolveLabels(profile.requiredLabelResourceNames).size == profile.requiredLabelResourceNames.size &&
+                    requiredResolvedCount == profile.requiredLabelResourceNames.size &&
                     required.all { text -> row.any { it.label == text || it.label.startsWith("$text,") } })
         }.singleOrNull()
         if (found == null) {
@@ -265,7 +269,7 @@ private class VirtualNavigationProxy(
         val parents = HashMap<Int, Int>()
         val queue = ArrayDeque<Int>(); queue += View.NO_ID
         val visited = HashSet<Int>()
-        val childId = AccessibilityNodeInfo::class.java.getDeclaredMethod("getChildId", Int::class.javaPrimitiveType).apply { isAccessible = true }
+        val childId = childIdMethod
         while (queue.isNotEmpty() && visited.size < 384) {
             val id = queue.removeFirst()
             if (!visited.add(id)) continue

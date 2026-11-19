@@ -241,19 +241,23 @@ private fun SfGlyphIcon(
             ?: error("SF Symbols font could not be loaded")
         android.graphics.Typeface.create(font, weight.weight)
     }
+    val glyph = androidx.compose.runtime.remember(codePoint) {
+        String(Character.toChars(codePoint))
+    }
+    val paint = androidx.compose.runtime.remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+            textAlign = android.graphics.Paint.Align.LEFT
+            fontFeatureSettings = "'ss16' 1"
+        }
+    }
+    val bounds = androidx.compose.runtime.remember { android.graphics.Rect() }
     androidx.compose.foundation.Canvas(
         modifier = modifier,
     ) {
         drawIntoCanvas { canvas ->
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
-                this.color = color.toArgb()
-                this.typeface = typeface
-                textSize = with(density) { iconSize.toPx() }
-                textAlign = android.graphics.Paint.Align.LEFT
-                fontFeatureSettings = "'ss16' 1"
-            }
-            val glyph = String(Character.toChars(codePoint))
-            val bounds = android.graphics.Rect()
+            paint.color = color.toArgb()
+            paint.typeface = typeface
+            paint.textSize = with(density) { iconSize.toPx() }
             paint.getTextBounds(glyph, 0, glyph.length, bounds)
             val x = size.width / 2f - (bounds.left + bounds.right) / 2f
             val baseline = size.height / 2f - (bounds.top + bounds.bottom) / 2f

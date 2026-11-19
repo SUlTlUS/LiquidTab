@@ -722,7 +722,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
     }
 
     val acceptsFilterPopup: Boolean get() = resumed && root.isAttachedToWindow &&
-        !disabled && config.enabled && config.pageHooks.topBar
+        !disabled && config.enabled && config.pageHooks.search
 
     fun ownsFilterPanel(panel: View): Boolean =
         panel.applicationWindowToken?.let { it == root.applicationWindowToken } == true
@@ -875,7 +875,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
     }
 
     private fun sync() {
-        if (!config.enabled || !config.pageHooks.topBar) {
+        if (!config.enabled || !config.pageHooks.search) {
             disable()
             return
         }

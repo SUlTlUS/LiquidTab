@@ -1,10 +1,22 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.ColorStateListDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableContainer
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import java.util.WeakHashMap
 import io.github.offlineglass.hook.GlassHostLayout
@@ -19,6 +31,7 @@ internal object BilibiliAdapter : TargetAdapter {
     // Project the live native row so paid/theme skins keep their artwork,
     // selected colors, animation and badges instead of our static icon paths.
     override val ownsNavigationDrawing = false
+    override val ownsNavigationTap = true
     override val hideRedrawnNavigationSource = true
     override val preserveNativeSourceMetrics = true
     override val trackSourceDrawableIdentity = true
@@ -48,6 +61,7 @@ internal object BilibiliAdapter : TargetAdapter {
             private var lastLabelSyncAt = 0L
             private val skinBounds = android.graphics.RectF()
             private val skinPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply { alpha = 96 }
+            private val suppressedChrome = WeakHashMap<View, SavedViewChrome>()
 
             override fun onHostFrame(host: View) {
                 BilibiliLocalSkin.request(host)
@@ -186,13 +200,36 @@ internal object BilibiliAdapter : TargetAdapter {
 
             override fun drawProjectedNavigationIcon(canvas: Canvas, slot: View, selected: Boolean,
                 width: Float, height: Float): Boolean {
-                if (artwork == null) return false
-                val publish = hostLayout.meloXActionIndices.any { hostLayout.navigationSlotForAdapter(it) === slot }
-                val image = importedIcon(slot, selected, publish) ?: return false
-                // drawMeloXIcon already applies nativeIconScale around the
-                // icon canvas; applying it here again would double-scale skins.
-                enlargedBounds.set(0f, 0f, width, height)
-                drawImportedIcon(canvas, image, enlargedBounds)
+                val publish = hostLayout.meloXActionIndices.any { hostLayout.navigationSlotForAdapter(it) === slot } ||
+                    isPublishSlotView(slot)
+                val image = if (artwork != null) importedIcon(slot, selected, publish) else null
+                if (image != null) {
+                    // drawMeloXIcon already applies nativeIconScale around the
+                    // icon canvas; applying it here again would double-scale skins.
+                    enlargedBounds.set(0f, 0f, width, height)
+                    drawImportedIcon(canvas, image, enlargedBounds)
+                    return true
+                }
+                if (publish) return false
+                val iconView = navigationIcons.asSequence().mapNotNull { name ->
+                    val id = slot.biliId(name)
+                    if (id == View.NO_ID) null else slot.findViewById<View>(id)
+                }.firstOrNull { view ->
+                    view.isShown && view.width > 0 && view.height > 0 &&
+                        !(view is ImageView && (view.drawable == null || isFlatSolidDrawable(view.drawable)))
+                } ?: return false
+                val tempChrome = mutableMapOf<View, SavedViewChrome>()
+                clearChromeIfNeeded(iconView, temporary = tempChrome)
+                val scale = minOf(width / iconView.width, height / iconView.height)
+                val saved = canvas.save()
+                try {
+                    canvas.translate((width - iconView.width * scale) / 2f, (height - iconView.height * scale) / 2f)
+                    canvas.scale(scale, scale)
+                    iconView.draw(canvas)
+                } finally {
+                    canvas.restoreToCount(saved)
+                    restoreChrome(tempChrome)
+                }
                 return true
             }
 
@@ -255,7 +292,19 @@ internal object BilibiliAdapter : TargetAdapter {
                 }
             }
 
+            override fun suppressNativeChrome(source: ViewGroup?) {
+                if (source == null) return
+                sanitizeNavigationViews(source, temporaryChrome = null, hiddenDecorations = null)
+            }
+
+            override fun onHostDetached() {
+                restoreChrome(suppressedChrome)
+                suppressedChrome.clear()
+            }
+
             override fun dispose() {
+                restoreChrome(suppressedChrome)
+                suppressedChrome.clear()
                 iconScratch?.recycle()
                 iconScratch = null
             }
@@ -274,12 +323,347 @@ internal object BilibiliAdapter : TargetAdapter {
                 return dark
             }
 
-            private fun skinStrip(source: android.view.ViewGroup?) = source?.let { parent ->
-                (0 until parent.childCount).map { parent.getChildAt(it) }.firstOrNull {
-                    it.id != android.view.View.NO_ID && runCatching {
-                        it.resources.getResourceEntryName(it.id) == "tab_background"
-                    }.getOrDefault(false)
+            private fun resourceEntryName(view: View): String? =
+                if (view.id == View.NO_ID) null else runCatching {
+                    view.resources.getResourceEntryName(view.id)
+                }.getOrNull()
+
+            private fun isFlatSolidDrawable(drawable: Drawable?, depth: Int = 0): Boolean {
+                if (drawable == null || depth > 4) return false
+                return when (drawable) {
+                    is ColorDrawable, is ColorStateListDrawable -> true
+                    is GradientDrawable -> {
+                        val corners = runCatching { drawable.cornerRadii }.getOrNull()
+                        drawable.shape == GradientDrawable.RECTANGLE &&
+                            drawable.colors == null &&
+                            drawable.cornerRadius <= 0f &&
+                            corners?.all { it <= 0f } != false
+                    }
+                    is DrawableWrapper -> isFlatSolidDrawable(drawable.drawable, depth + 1)
+                    is StateListDrawable, is DrawableContainer -> {
+                        val current = drawable.current
+                        current !== drawable && isFlatSolidDrawable(current, depth + 1)
+                    }
+                    is LayerDrawable -> drawable.numberOfLayers > 0 &&
+                        (0 until drawable.numberOfLayers).all { isFlatSolidDrawable(drawable.getDrawable(it), depth + 1) }
+                    else -> false
                 }
+            }
+
+            private fun isFlatSolidStrip(strip: View): Boolean {
+                val bg = strip.background
+                val fg = strip.foreground
+                return if (strip is ImageView) {
+                    val drawable = strip.drawable
+                    (drawable == null || isFlatSolidDrawable(drawable)) &&
+                        (bg == null || isFlatSolidDrawable(bg)) &&
+                        (fg == null || isFlatSolidDrawable(fg))
+                } else {
+                    (bg != null || fg != null) &&
+                        (bg == null || isFlatSolidDrawable(bg)) &&
+                        (fg == null || isFlatSolidDrawable(fg))
+                }
+            }
+
+            private fun isPublishSlotView(view: View): Boolean {
+                if (BilibiliNavigationBackdrop.isPublishIdentity(view.javaClass.name, resourceEntryName(view))) {
+                    return true
+                }
+                val iconId = view.biliId(BilibiliNavigationBackdrop.PUBLISH_ICON_NAME)
+                return iconId != View.NO_ID && view.findViewById<View>(iconId) != null
+            }
+
+            private fun findPublishSlot(source: ViewGroup?): View? {
+                val root = source ?: return null
+                val stack = ArrayDeque<View>()
+                stack.addLast(root)
+                while (stack.isNotEmpty()) {
+                    val view = stack.removeLast()
+                    if (view !== root && BilibiliNavigationBackdrop.isPublishIdentity(
+                            view.javaClass.name, resourceEntryName(view))) {
+                        return view
+                    }
+                    if (view is ViewGroup) {
+                        for (index in 0 until view.childCount) {
+                            val child = view.getChildAt(index)
+                            if (child !== hostLayout) stack.addLast(child)
+                        }
+                    }
+                }
+                return null
+            }
+
+            override fun setNativeBarTouchable(view: View?, touchable: Boolean): Boolean = true
+
+            override fun refreshNavigationSource(host: View): Boolean {
+                if (host !== hostLayout) return false
+                val current = hostLayout.navigationSource
+                if (current != null && current.isAttachedToWindow && current.isShown &&
+                    current.width > 0 && current.height > 0) {
+                    return false
+                }
+                val root = hostLayout.rootView ?: return false
+                val replacement = findTabHost(root, hostLayout) ?: return false
+                if (replacement === current && current.isAttachedToWindow) return false
+                hostLayout.rebindNavigationSource(replacement, emptyList(), hostLayout.meloXConfig)
+                de.robv.android.xposed.XposedBridge.log(
+                    "[LiquidTab][Bilibili] rebound navigation source=${replacement.javaClass.name}",
+                )
+                return true
+            }
+
+            private fun findTabHost(root: View, excluded: View): ViewGroup? {
+                val stack = ArrayDeque<Pair<View, Int>>()
+                stack.addLast(root to 0)
+                while (stack.isNotEmpty()) {
+                    val (view, depth) = stack.removeLast()
+                    if (view === excluded) continue
+                    if (view is ViewGroup && view !== root && view.isAttachedToWindow &&
+                        view.isShown && view.width > 0 && view.height > 0 &&
+                        BilibiliNavigationBackdrop.isTabHostIdentity(view.javaClass.name, resourceEntryName(view)) &&
+                        hasLaidOutSlots(view)) {
+                        return view
+                    }
+                    if (view is ViewGroup && depth < 14) {
+                        for (index in view.childCount - 1 downTo 0) {
+                            stack.addLast(view.getChildAt(index) to (depth + 1))
+                        }
+                    }
+                }
+                return null
+            }
+
+            private fun hasLaidOutSlots(root: ViewGroup): Boolean {
+                val stack = ArrayDeque<Pair<ViewGroup, Int>>()
+                stack.addLast(root to 0)
+                while (stack.isNotEmpty()) {
+                    val (group, depth) = stack.removeLast()
+                    if (group.childCount in 3..6) {
+                        var laidOut = 0
+                        for (index in 0 until group.childCount) {
+                            val child = group.getChildAt(index)
+                            if (child.width > 0 && child.height > 0) laidOut++
+                        }
+                        if (laidOut >= 2) return true
+                    }
+                    if (depth < 6) {
+                        for (index in 0 until group.childCount) {
+                            (group.getChildAt(index) as? ViewGroup)?.let { stack.addLast(it to (depth + 1)) }
+                        }
+                    }
+                }
+                return false
+            }
+
+            private fun clickViewOrDescendant(root: View): Boolean {
+                if (root.performClick()) return true
+                val hiddenClickable = ArrayList<View>()
+                val stack = ArrayDeque<Pair<View, Int>>()
+                stack.addLast(root to 0)
+                while (stack.isNotEmpty()) {
+                    val (view, depth) = stack.removeLast()
+                    if (view !== root && view.isClickable) {
+                        if (view.isShown) {
+                            if (view.performClick()) return true
+                        } else {
+                            hiddenClickable.add(view)
+                        }
+                    }
+                    if (view is ViewGroup && depth < 5) {
+                        for (childIndex in 0 until view.childCount) {
+                            stack.addLast(view.getChildAt(childIndex) to (depth + 1))
+                        }
+                    }
+                }
+                return hiddenClickable.any { it.performClick() }
+            }
+
+            private fun dispatchTouchAtCoordinates(targetView: View, x: Float, y: Float): Boolean {
+                val downTime = SystemClock.uptimeMillis()
+                val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+                    setSource(InputDevice.SOURCE_TOUCHSCREEN)
+                }
+                val up = MotionEvent.obtain(downTime, downTime + 32L, MotionEvent.ACTION_UP, x, y, 0).apply {
+                    setSource(InputDevice.SOURCE_TOUCHSCREEN)
+                }
+                return try {
+                    val downHandled = targetView.dispatchTouchEvent(down)
+                    val upHandled = targetView.dispatchTouchEvent(up)
+                    downHandled || upHandled
+                } finally {
+                    down.recycle()
+                    up.recycle()
+                }
+            }
+
+            private fun dispatchSyntheticTap(source: ViewGroup?, slot: View, target: View): Boolean {
+                val dispatcher = source?.takeIf { it.isAttachedToWindow && it.isShown && it.width > 0 && it.height > 0 }
+                    ?: (slot as? ViewGroup)?.takeIf { it.isAttachedToWindow && it.isShown && it.width > 0 && it.height > 0 }
+                    ?: source?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 }
+                    ?: (slot as? ViewGroup)?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 }
+                if (dispatcher != null && target.width > 0 && target.height > 0) {
+                    val dispatcherOrigin = IntArray(2).also(dispatcher::getLocationInWindow)
+                    val targetOrigin = IntArray(2).also(target::getLocationInWindow)
+                    val x = (targetOrigin[0] - dispatcherOrigin[0] + target.width / 2f)
+                        .coerceIn(1f, (dispatcher.width - 1).coerceAtLeast(1).toFloat())
+                    val y = (targetOrigin[1] - dispatcherOrigin[1] + target.height / 2f)
+                        .coerceIn(1f, (dispatcher.height - 1).coerceAtLeast(1).toFloat())
+                    if (dispatchTouchAtCoordinates(dispatcher, x, y)) return true
+                }
+                if (target.isAttachedToWindow && target.width > 0 && target.height > 0 &&
+                    dispatchTouchAtCoordinates(target, target.width / 2f, target.height / 2f)) {
+                    return true
+                }
+                return target !== slot && slot.isAttachedToWindow && slot.width > 0 && slot.height > 0 &&
+                    dispatchTouchAtCoordinates(slot, slot.width / 2f, slot.height / 2f)
+            }
+
+            override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
+                val initialRoot = source ?: hostLayout.navigationSource
+                if (initialRoot == null || !initialRoot.isAttachedToWindow || !initialRoot.isShown) {
+                    refreshNavigationSource(hostLayout)
+                }
+                val root = hostLayout.navigationSource ?: initialRoot
+                val isPublish = index in hostLayout.meloXActionIndices || index == PUBLISH_INDEX
+                val slot = if (isPublish) {
+                    hostLayout.navigationSlotForAdapter(index)?.takeIf(::isPublishSlotView)
+                        ?: findPublishSlot(root)
+                        ?: hostLayout.navigationSlotForAdapter(index)
+                } else {
+                    hostLayout.navigationSlotForAdapter(index)
+                }
+                if (slot == null) {
+                    de.robv.android.xposed.XposedBridge.log(
+                        "[LiquidTab][Bilibili] performTap miss slot=null index=$index rootAttached=${root?.isAttachedToWindow} rootShown=${root?.isShown}",
+                    )
+                    return false
+                }
+                if (isPublish || isPublishSlotView(slot)) {
+                    val iconId = slot.biliId(BilibiliNavigationBackdrop.PUBLISH_ICON_NAME)
+                    val target = (if (iconId != View.NO_ID) slot.findViewById<View>(iconId) else null)
+                        ?.takeIf { it.width > 0 && it.height > 0 } ?: slot
+                    if (dispatchSyntheticTap(root, slot, target)) return true
+                    if (target !== slot && target.isClickable && target.performClick()) return true
+                    if (clickViewOrDescendant(slot)) return true
+                } else {
+                    if (clickViewOrDescendant(slot)) return true
+                    if (dispatchSyntheticTap(root, slot, slot)) return true
+                }
+                de.robv.android.xposed.XposedBridge.log(
+                    "[LiquidTab][Bilibili] performTap rejected index=$index publish=$isPublish slot=${slot.javaClass.name} shown=${slot.isShown} attached=${slot.isAttachedToWindow}",
+                )
+                return false
+            }
+
+            private fun clearChromeIfNeeded(
+                view: View,
+                temporary: MutableMap<View, SavedViewChrome>?,
+            ) {
+                val bg = view.background
+                val fg = view.foreground
+                val tint = view.backgroundTintList
+                if (bg == null && fg == null && tint == null) return
+                if (temporary != null) {
+                    temporary.putIfAbsent(view, SavedViewChrome(bg, fg, tint))
+                } else {
+                    val existing = suppressedChrome[view]
+                    suppressedChrome[view] = SavedViewChrome(
+                        background = bg ?: existing?.background,
+                        foreground = fg ?: existing?.foreground,
+                        backgroundTint = tint ?: existing?.backgroundTint,
+                    )
+                }
+                if (bg != null) view.background = null
+                if (fg != null) view.foreground = null
+                if (tint != null) view.backgroundTintList = null
+            }
+
+            private fun restoreChrome(saved: Map<View, SavedViewChrome>) {
+                saved.forEach { (view, chrome) ->
+                    if (view.background == null && chrome.background != null) view.background = chrome.background
+                    if (view.foreground == null && chrome.foreground != null) view.foreground = chrome.foreground
+                    if (view.backgroundTintList == null && chrome.backgroundTint != null) {
+                        view.backgroundTintList = chrome.backgroundTint
+                    }
+                }
+            }
+
+            private fun sanitizeNavigationViews(
+                source: ViewGroup,
+                temporaryChrome: MutableMap<View, SavedViewChrome>?,
+                hiddenDecorations: MutableMap<View, Float>?,
+            ) {
+                val density = source.resources.displayMetrics.density
+                val slotFlags = mutableMapOf<View, Boolean>()
+                for (index in hostLayout.meloXVisibleIndices) {
+                    val slot = hostLayout.navigationSlotForAdapter(index) ?: continue
+                    val publish = index in hostLayout.meloXActionIndices || index == PUBLISH_INDEX ||
+                        isPublishSlotView(slot)
+                    slotFlags[slot] = publish
+                }
+                val stack = ArrayDeque<Triple<View, View?, Boolean>>()
+                stack.addLast(Triple(source, null, false))
+                while (stack.isNotEmpty()) {
+                    val (view, enclosingSlot, enclosingPublish) = stack.removeLast()
+                    if (view === hostLayout) continue
+                    val isSlot = view in slotFlags
+                    val currentSlot = if (isSlot) view else enclosingSlot
+                    val isPublish = enclosingPublish || slotFlags[view] == true ||
+                        (view !== source && BilibiliNavigationBackdrop.isPublishIdentity(
+                            view.javaClass.name, resourceEntryName(view)))
+                    val flatSolid = (view as? ImageView)?.drawable?.let(::isFlatSolidDrawable) == true
+                    when (BilibiliNavigationBackdrop.classifyView(
+                        isSourceRoot = view === source,
+                        isSlot = isSlot,
+                        isPublishSlot = isPublish,
+                        isContainer = view is ViewGroup,
+                        isTextView = view is TextView,
+                        isImageView = view is ImageView,
+                        hasFlatSolidDrawable = flatSolid,
+                        resourceName = resourceEntryName(view),
+                        className = view.javaClass.name,
+                        widthPx = view.width,
+                        heightPx = view.height,
+                        slotWidthPx = currentSlot?.width ?: 0,
+                        slotHeightPx = currentSlot?.height ?: 0,
+                        density = density,
+                    )) {
+                        BilibiliNavigationBackdrop.Action.HIDE_VIEW -> {
+                            if (hiddenDecorations != null && view.alpha > 0f) {
+                                hiddenDecorations.putIfAbsent(view, view.alpha)
+                                view.alpha = 0f
+                            }
+                            clearChromeIfNeeded(view, temporary = temporaryChrome)
+                        }
+                        BilibiliNavigationBackdrop.Action.STRIP_CHROME ->
+                            clearChromeIfNeeded(view, temporary = temporaryChrome)
+                        BilibiliNavigationBackdrop.Action.KEEP -> Unit
+                    }
+                    if (view is ViewGroup) {
+                        for (index in 0 until view.childCount) {
+                            stack.addLast(Triple(view.getChildAt(index), currentSlot, isPublish))
+                        }
+                    }
+                }
+            }
+
+            private fun skinStrip(source: android.view.ViewGroup?): View? {
+                val root = source ?: return null
+                val queue = ArrayDeque<Pair<View, Int>>()
+                queue.addLast(root to 0)
+                while (queue.isNotEmpty()) {
+                    val (view, depth) = queue.removeFirst()
+                    if (view !== root && resourceEntryName(view) == BilibiliNavigationBackdrop.SKIN_STRIP_NAME) {
+                        return view
+                    }
+                    if (view is ViewGroup && depth < 4) {
+                        for (index in 0 until view.childCount) {
+                            val child = view.getChildAt(index)
+                            if (child !== hostLayout) queue.addLast(child to (depth + 1))
+                        }
+                    }
+                }
+                return null
             }
 
             override fun drawNavigationBackground(canvas: Canvas, frame: AdapterNavigationFrame, source: android.view.ViewGroup?) {
@@ -290,7 +674,8 @@ internal object BilibiliAdapter : TargetAdapter {
                     return
                 }
                 val strip = skinStrip(source) ?: return
-                if (strip.width <= 0 || strip.height <= 0 || strip.visibility != android.view.View.VISIBLE) return
+                if (strip.width <= 0 || strip.height <= 0 || strip.visibility != android.view.View.VISIBLE ||
+                    isFlatSolidStrip(strip)) return
                 val saved = canvas.saveLayerAlpha(0f, 0f, frame.width.toFloat(), frame.height.toFloat(),
                     (strip.alpha * 96f).toInt().coerceIn(0, 255))
                 try {
@@ -302,12 +687,11 @@ internal object BilibiliAdapter : TargetAdapter {
             }
 
             override fun captureNavigation(source: android.view.ViewGroup, target: android.graphics.Bitmap): Boolean {
-                // Capture artwork only; the panel-sized skin is drawn separately.
-                val strip = skinStrip(source)
-                val stripAlpha = strip?.alpha
+                // Capture artwork only; the panel-sized skin and solid-skin surfaces are excluded.
                 val sourceAlpha = source.alpha
                 val labels = mutableListOf<Pair<android.widget.TextView, android.content.res.ColorStateList>>()
-                val hiddenIcons = mutableMapOf<View, Float>()
+                val hiddenViews = mutableMapOf<View, Float>()
+                val tempChrome = mutableMapOf<View, SavedViewChrome>()
                 try {
                     if (renderDark ?: resolveAutoDarkMode(source)) {
                         val pending = ArrayDeque<android.view.View>()
@@ -332,9 +716,9 @@ internal object BilibiliAdapter : TargetAdapter {
                             if (view is android.view.ViewGroup) for (i in 0 until view.childCount) pending.add(view.getChildAt(i))
                         }
                     }
-                    strip?.alpha = 0f
                     source.alpha = 1f
-                    val imported = importedSnapshotIcons(source, hiddenIcons)
+                    sanitizeNavigationViews(source, tempChrome, hiddenViews)
+                    val imported = importedSnapshotIcons(source, hiddenViews)
                     target.eraseColor(android.graphics.Color.TRANSPARENT)
                     val canvas = Canvas(target)
                     source.draw(canvas)
@@ -347,9 +731,9 @@ internal object BilibiliAdapter : TargetAdapter {
                         de.robv.android.xposed.XposedBridge.log("[LiquidTab][NavigationTheme] native night labels lifted=${labels.size}")
                     }
                 } finally {
-                    hiddenIcons.forEach { (view, alpha) -> view.alpha = alpha }
+                    hiddenViews.forEach { (view, alpha) -> view.alpha = alpha }
+                    restoreChrome(tempChrome)
                     labels.forEach { (view, colors) -> view.setTextColor(colors) }
-                    if (stripAlpha != null) strip.alpha = stripAlpha
                     source.alpha = sourceAlpha
                 }
                 return true
@@ -373,6 +757,11 @@ internal object BilibiliAdapter : TargetAdapter {
     private val navigationLabels = listOf("tab_text", "tab_comment")
     private val navigationIcons = listOf("tab_icon", "tab_image", "tab_svg", "bubble_icon", "tab_icon_cover")
     private val publishIcons = listOf("home_publish_icon") + navigationIcons
+    private data class SavedViewChrome(
+        val background: Drawable?,
+        val foreground: Drawable?,
+        val backgroundTint: ColorStateList?,
+    )
     override fun drawNavigation(canvas: Canvas, frame: AdapterNavigationFrame) =
         BilibiliRenderer.draw(canvas, frame)
     override fun hookSignals() = io.github.offlineglass.hook.adapters.bilibili.hookSignals()

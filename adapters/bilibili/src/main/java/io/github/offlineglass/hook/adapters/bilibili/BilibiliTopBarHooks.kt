@@ -99,6 +99,7 @@ internal object BilibiliTopBarHooks {
                 "foreground-contrast" to { BilibiliTopBarContrast.install(param.classLoader) },
                 "comment" to { BilibiliCommentInputHooks.install(param) },
                 "playback" to { BilibiliPlaybackHeaderHooks.install(param.classLoader) },
+                "favorites" to { BilibiliFavoritesTopBarHooks.install() },
                 "seamless" to { BilibiliSeamlessCoordinates.install(param.classLoader) },
                 "compose-insets" to { BilibiliComposeInsets.install(param.classLoader) },
                 "search-filter" to {
@@ -350,7 +351,6 @@ internal object BilibiliTopBarHooks {
         private val followingId = activity.resources.getIdentifier("following_home_container", "id", activity.packageName)
         private var nextFeedScan = 0L
         private var visibleFeeds = emptyList<ViewGroup>()
-        private var lastFeedLog = ""
         private val feedPadding = mutableMapOf<ViewGroup, FeedPadding>()
         private var sourcePadding: IntArray? = null
         private val parentPosition = IntArray(2)
@@ -691,12 +691,6 @@ internal object BilibiliTopBarHooks {
                 feedPadding.getOrPut(feed) { FeedPadding(feed) }.apply(
                     coverage, Triple(feed.width, feed.height, headerBottom - rootPosition[1]),
                 )
-            }
-            val signature = "$headerBottom|" + visibleFeeds.joinToString(",") {
-                "${it.javaClass.simpleName}@${it.paddingTop}"
-            }
-            if (signature != lastFeedLog) {
-                lastFeedLog = signature
             }
         }
 

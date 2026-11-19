@@ -573,22 +573,23 @@ private fun MiniDancingBars(
     val energy = if (isPlaying) sample.energy.coerceIn(0.08f, 1f) else 0.10f
     val beat = if (isPlaying) sample.beat else 0f
     val downbeat = if (isPlaying) sample.downbeat else 0f
-    val bars = listOf(
-        energy * (0.58f + downbeat * 0.30f),
-        energy * (0.86f + beat * 0.22f),
-        energy * (0.46f + downbeat * 0.42f),
-        energy * (0.72f + beat * 0.28f),
-    )
     Canvas(modifier) {
         val gap = size.width * .12f
         val barWidth = (size.width - gap * 3f) / 4f
-        bars.forEachIndexed { index, heightFraction ->
+        val radius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f)
+        for (index in 0..3) {
+            val heightFraction = when (index) {
+                0 -> energy * (0.58f + downbeat * 0.30f)
+                1 -> energy * (0.86f + beat * 0.22f)
+                2 -> energy * (0.46f + downbeat * 0.42f)
+                else -> energy * (0.72f + beat * 0.28f)
+            }
             val barHeight = size.height * heightFraction.coerceIn(.12f, 1f)
             drawRoundRect(
                 color = color,
                 topLeft = Offset(index * (barWidth + gap), (size.height - barHeight) / 2f),
                 size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f),
+                cornerRadius = radius,
             )
         }
     }

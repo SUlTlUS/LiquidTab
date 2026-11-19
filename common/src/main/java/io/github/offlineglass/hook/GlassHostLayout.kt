@@ -740,10 +740,6 @@ internal var config = packageConfig(rawConfig)
 
     private var suppressedOriginalChrome: List<View> = suppressedOriginalChrome
 
-    private val qqRecreatedBottomChrome = ArrayList<View>(4)
-
-    private var lastQqBottomChromeProbe = 0L
-
 
 private var barVisibilityInitialized = false
 
@@ -754,10 +750,6 @@ internal var barVisibilityTarget = true
 internal var barVisibilityAnimating = false
 
     private var barVisibilityAnimator: ValueAnimator? = null
-
-    private val meituanTakeoutScrollBasePaddings = java.util.WeakHashMap<View, IntArray>()
-
-    private var lastMeituanTakeoutScrollProbe = 0L
 
     internal var adapterMsgHideTime = 0L
 
@@ -924,6 +916,12 @@ internal val outerRect = RectF()
 
     private val sceneHostLocation = IntArray(2)
 
+    private val sceneChildLocation = IntArray(2)
+
+    private val selectionHostLocation = IntArray(2)
+
+    private val selectionChildLocation = IntArray(2)
+
     private var sceneSweepInProgress = false
 
     private var innerShadowBlurRadius = Float.NaN
@@ -950,30 +948,6 @@ internal val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private var drawingHiddenNavigationForOptics = false
     private var lastAppVideoBackdropEpoch = -1
-
-    private val qqStaticIconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-    private val qqStaticLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-
-        textAlign = Paint.Align.CENTER
-
-        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
-
-    }
-
-    private val qqNormalIconBitmaps by lazy(LazyThreadSafetyMode.NONE) {
-
-        QQ_NORMAL_ICON_FILES.map(::loadQqTabBitmap)
-
-    }
-
-    private val qqSelectedIconBitmaps by lazy(LazyThreadSafetyMode.NONE) {
-
-        QQ_SELECTED_ICON_FILES.map(::loadQqTabBitmap)
-
-    }
-
-
 
 
     private var outerLensShader = createRuntimeShader(ROUNDED_RECT_REFRACTION_SHADER, "outer")
@@ -1120,10 +1094,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
     private var capturing = false
 
-    private var qqStaticBackdropRefreshPending = false
-
-    private var qqStaticBackdropRefreshGeneration = 0
-
     private var detectedContentDark: Boolean? = null
 
     private var lastThemeProbe = 0L
@@ -1149,8 +1119,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
         suppressedOriginalChrome.forEach { put(it, it.visibility) }
 
     }
-
-    private var lastQqLayerSignature = ""
 
     private var opticalSurfaceSnapshotReady = false
 
@@ -1265,8 +1233,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
     private var themeTransitionUntil = 0L
 
-    private var sourceSizingGeneration = 0
-
     private var navigationRefreshGeneration = 0
 
     private var navigationSnapshot: Bitmap? = null
@@ -1286,44 +1252,16 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
     private var barAnimationPriorityUntil = 0L
     private var lastPriorityNavigationProbeAt = 0L
 
-    // File manager static icon cache — the main tab row (最近/浏览/搜索) is
-
-    // extracted once from the settled native bar and re-drawn independently,
-
-    // mirroring the JD static-icon path; the search key is the standalone
-
-    // circular slot. The multi-select action bar never uses this cache.
-
-    private val fmStaticSlots = arrayOfNulls<Bitmap>(3)
-
-    private var fmStaticIconsPopulated = false
-
-    private var fmLastCaptureSignature = Long.MIN_VALUE
-
-    private var fmStableFrames = 0
-
-    private val fmIconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-
     // The navigation snapshot bitmap is static between tab switches, yet
-
     // drawNavigationContent used to re-record navigationContentNode on every
-
     // glass render. Keyed by (bitmap, size); the recording paints with the
-
     // reset navigationPaint (colorFilter=null, alpha=255), so the cached
-
     // display list is bit-identical to a fresh recording.
-
     private var navigationContentRecordedBitmap: Bitmap? = null
 
     private var navigationContentRecordedWidth = 0
 
     private var navigationContentRecordedHeight = 0
-
-    private var lastNavigationNormalization = "none"
-
-    private var lastGeometryLogSignature = ""
 
 
 
@@ -1551,17 +1489,15 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
             appNavigationState?.suppressHostNativeChrome(source, rootView, resolveSelectedFromViewState() ?: -1)
         }
 
-        if (source != null && targetAdapter?.suppressSourceOnHostRebind == true) {
+        if (targetAdapter?.suppressSourceOnHostRebind == true) {
             targetAdapter?.suppressNativeBottomChromeOnRebind(source)
         }
 
         appNavigationState?.suppressNativeChromeEarly(source)
 
-        source?.let { targetAdapter?.suppressNativeBottomChrome(this, it) }
+        targetAdapter?.suppressNativeBottomChrome(this, source)
 
         appNavigationState?.suppressNativeChrome(source)
-
-        source?.let { targetAdapter?.suppressNativeBottomChrome(this, it) }
 
 
         suppressNativeRedrawnBottomBar(source)
@@ -1581,22 +1517,17 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
         if (updated != config) applyLiveConfig(updated)
 
         // A Bilibili page replacement can rebind this host while its temporary
-
         // content root still carries the previous page's inset geometry. Refresh
-
         // the screen-anchored layout even when configuration itself is unchanged.
-
         if (targetAdapter?.refreshHostGeometryOnRebind == true) updateHostLayoutForConfig()
 
-        beginThemeTransition(resizeSourceAfterSettle = false)
+        beginThemeTransition()
 
         scheduleNavigationSnapshotRefresh(longArrayOf(240L, 720L, 1_500L))
 
         visibility = View.VISIBLE
 
         bringToFront()
-
-        post { Unit }
 
         invalidate()
 
@@ -2024,10 +1955,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
         navigationRefreshGeneration++
 
-        qqStaticBackdropRefreshGeneration++
-
-        qqStaticBackdropRefreshPending = false
-
         val root = rootView
 
         captureListener?.let { listener ->
@@ -2195,15 +2122,6 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
         appNavigationState?.dispose()
 
-        fmStaticSlots.forEach { it?.takeUnless(Bitmap::isRecycled)?.recycle() }
-
-        fmStaticSlots.fill(null)
-
-        fmStaticIconsPopulated = false
-
-        fmLastCaptureSignature = Long.MIN_VALUE
-
-
         outerRenderNode.setRenderEffect(null)
 
         tabsBackdropNode.setRenderEffect(null)
@@ -2328,9 +2246,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
      */
 
     private fun usesSceneVisibilityAnimation(): Boolean =
-
-        targetAdapter?.sceneVisibilityAnimation == true ||
-            false
+        targetAdapter?.sceneVisibilityAnimation == true
 
 
 
@@ -2893,18 +2809,11 @@ internal fun syncOpticalVisibilityCompanions() {
 
         lastThemeProbe = 0L
 
-        beginThemeTransition(resizeSourceAfterSettle = false)
+        beginThemeTransition()
 
         scheduleOpticalPipelineRefresh(longArrayOf(0L, 48L, 160L, 360L), "config")
 
         scheduleNavigationSnapshotRefresh(longArrayOf(240L, 720L, 1_500L))
-
-
-        listOf(16L, 80L, 180L, 360L, 720L).forEach { delay ->
-
-            postDelayed({ Unit }, delay)
-
-        }
 
         invalidate()
 
@@ -2951,13 +2860,9 @@ internal fun syncOpticalVisibilityCompanions() {
     internal fun scheduleNavigationSnapshotRefresh(delays: LongArray) {
 
         // JD rebinds and config/theme transitions in place without tearing
-
         // the row down, and its icon/label colours can settle later than the
-
         // first stable layout frame. The staged signature resets force
-
         // re-captures so the freshly themed native pixels reach the caches.
-
         if (targetAdapter?.supportsScheduledNavigationSnapshotRefresh != true) return
 
         val generation = ++navigationRefreshGeneration
@@ -2979,20 +2884,6 @@ internal fun syncOpticalVisibilityCompanions() {
             }, delay)
 
         }
-
-    }
-
-
-
-
-
-
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-
-        super.onLayout(changed, left, top, right, bottom)
-
-        if (changed) Unit
 
     }
 
@@ -3713,92 +3604,6 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-    private fun suppressThemePillNativeIndicator() {
-
-        val pill = navigationSource as? ViewGroup ?: return
-
-        if (pill.width <= 0) return
-
-        var suppressed = false
-
-        for (i in 0 until pill.childCount) {
-
-            val child = pill.getChildAt(i)
-
-            if (child.javaClass.simpleName == "OverlayView" &&
-
-                child.width >= pill.width / 5f &&
-
-                child.visibility != View.INVISIBLE
-
-            ) {
-
-                child.visibility = View.INVISIBLE
-
-                suppressed = true
-
-            }
-
-        }
-
-        if (suppressed) {
-
-            // The stale projection snapshot was captured while the native
-
-            // indicator overlay was still visible; force a re-capture so the
-
-            // old slider never bleeds through the liquid glass again.
-
-            invalidateProjectionCache()
-
-        }
-
-    }
-
-
-
-    private fun dumpNavigationTree(root: ViewGroup) {
-
-        val sb = StringBuilder("NAVTREE ${root.javaClass.simpleName}\n")
-
-        fun walk(v: View, depth: Int) {
-
-            repeat(depth) { sb.append("  ") }
-
-            sb.append(v.javaClass.simpleName)
-
-                .append(" id=").append(viewResourceEntryName(v).orEmpty())
-
-                .append(" ").append(v.width).append("x").append(v.height)
-
-                .append(" click=").append(v.isClickable)
-
-                .append(" sel=").append(v.isSelected)
-
-                .append(" act=").append(v.isActivated)
-
-                .append(" vis=").append(v.visibility)
-
-                .append(" alpha=").append(v.alpha)
-
-                .append('\n')
-
-            if (v is ViewGroup) {
-
-                for (i in 0 until v.childCount) walk(v.getChildAt(i), depth + 1)
-
-            }
-
-        }
-
-        walk(root, 0)
-
-        android.util.Log.i("ThemeGlassDiag", sb.toString())
-
-    }
-
-
-
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (meloXChrome != null) {
             if (appNavigationState?.allowsHostTouch() == false) return false
@@ -4414,7 +4219,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-    private fun beginThemeTransition(resizeSourceAfterSettle: Boolean) {
+    private fun beginThemeTransition() {
 
         val transitionStart = SystemClock.uptimeMillis()
 
@@ -4425,8 +4230,6 @@ internal fun syncOpticalVisibilityCompanions() {
         pendingNavigationSignature = Long.MIN_VALUE
 
         pendingNavigationStableFrames = 0
-
-        val generation = ++sourceSizingGeneration
 
     }
 
@@ -4440,15 +4243,13 @@ internal fun syncOpticalVisibilityCompanions() {
 
         var signature = 17L
 
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        stack += source to 0
-
         var laidOutViews = 0
 
-        while (stack.isNotEmpty()) {
+        val maxDepth = targetAdapter?.navigationSignatureMaxDepth ?: 5
 
-            val (view, depth) = stack.removeLast()
+        val trackDrawable = targetAdapter?.trackSourceDrawableIdentity == true
+
+        fun visit(view: View, depth: Int) {
 
             signature = signature * 31L + System.identityHashCode(view)
 
@@ -4463,11 +4264,8 @@ internal fun syncOpticalVisibilityCompanions() {
             signature = signature * 31L + view.visibility
 
             // Fade-in animations (JD page switches) wash out or blank the
-
             // captured row when alpha is ignored: the mid-fade capture stays
-
             // frozen because nothing else changes once the fade completes.
-
             signature = signature * 31L + view.alpha.toRawBits()
 
             if (view.width > 0 && view.height > 0) laidOutViews++
@@ -4479,26 +4277,18 @@ internal fun syncOpticalVisibilityCompanions() {
                 signature = signature * 31L + view.textSize.toRawBits()
 
                 // JD binds its tab labels asynchronously AFTER the row's
-
                 // geometry has settled. Without the text in the signature the
-
                 // blank capture stayed frozen and the glass bar lost its
-
                 // labels until the next geometry change.
-
                 signature = signature * 31L + (view.text?.hashCode() ?: 0)
 
             }
 
             // Mi Health re-binds its tab icons (ImageView drawables) after the
-
             // row geometry settles on return from device sub-pages. Without
-
             // the drawable identity in the signature a capture taken mid-rebind
-
             // (icons still empty) stayed frozen and the icons disappeared.
-
-            if (view is ImageView && targetAdapter?.trackSourceDrawableIdentity == true) {
+            if (view is ImageView && trackDrawable) {
 
                 val drawable = view.drawable
 
@@ -4513,20 +4303,19 @@ internal fun syncOpticalVisibilityCompanions() {
             signature = signature * 31L + if (view.isActivated) 1 else 0
 
             // JD's tab labels sit deeper inside its NavigationGroup; the deeper
-
             // walk makes their async text rebinds change the signature so a
-
             // blank capture is never left frozen on screen.
-
-            if (view is ViewGroup && depth < (targetAdapter?.navigationSignatureMaxDepth ?: 5)) {
+            if (view is ViewGroup && depth < maxDepth) {
 
                 signature = signature * 31L + view.childCount
 
-                for (index in 0 until view.childCount) stack += view.getChildAt(index) to (depth + 1)
+                for (index in view.childCount - 1 downTo 0) visit(view.getChildAt(index), depth + 1)
 
             }
 
         }
+
+        visit(source, 0)
 
         return signature.takeIf { laidOutViews >= slotCount * 2 } ?: Long.MIN_VALUE
 
@@ -4854,77 +4643,6 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-    /** Draw the file manager's extracted main-bar artwork into the glass host.
-
-     *  The rightmost search key stays a standalone circle. */
-
-    private fun drawFileManagerNavigation(canvas: Canvas, extraScale: Float) {
-
-        if (!fmStaticIconsPopulated || slotCount <= 0 || width <= 0 || height <= 0) return
-
-        val slotWidth = tabWidthPx()
-
-        val horizontalPadding = 4f * density
-
-        val contentCenterY = height / 2f
-
-        for (visualIndex in 0 until minOf(slotCount, fmStaticSlots.size)) {
-
-            val bitmap = fmStaticSlots[visualIndex]?.takeUnless(Bitmap::isRecycled) ?: continue
-
-            val centerX = horizontalPadding + (visualIndex + 0.5f) * slotWidth
-
-            val bmpWidth = bitmap.width.toFloat().coerceAtLeast(1f)
-
-            val bmpHeight = bitmap.height.toFloat().coerceAtLeast(1f)
-
-            val drawScale = min(slotWidth / bmpWidth, height / bmpHeight) * extraScale
-
-            val drawWidth = bmpWidth * drawScale
-
-            val drawHeight = bmpHeight * drawScale
-
-            val iconRect = RectF(
-
-                centerX - drawWidth / 2f,
-
-                contentCenterY - drawHeight / 2f,
-
-                centerX + drawWidth / 2f,
-
-                contentCenterY + drawHeight / 2f,
-
-            )
-
-            canvas.save()
-
-            if (visualIndex == slotCount - 1) {
-
-                val radius = min(drawWidth, drawHeight) / 2f
-
-                val circle = Path().apply {
-
-                    addCircle(centerX, contentCenterY, radius, Path.Direction.CW)
-
-                }
-
-                canvas.clipPath(circle)
-
-            }
-
-            canvas.drawBitmap(bitmap, null, iconRect, fmIconPaint)
-
-            canvas.restore()
-
-        }
-
-    }
-
-
-
-
-
-
     /** Commit the candidate bitmap as the navigation snapshot. */
 
     private fun commitNavigationSnapshot(candidate: Bitmap) {
@@ -4944,243 +4662,6 @@ internal fun syncOpticalVisibilityCompanions() {
             previous?.takeUnless(Bitmap::isRecycled)?.recycle()
 
         }
-
-    }
-
-
-
-    private fun sampledBitmapSignature(bitmap: Bitmap): Long {
-
-        var signature = 17L
-
-        val step = 4
-
-        var y = 0
-
-        while (y < bitmap.height) {
-
-            var x = 0
-
-            while (x < bitmap.width) {
-
-                val color = bitmap.getPixel(x, y)
-
-                // Quantisation ignores tiny antialiasing noise while retaining
-
-                // real icon-frame changes.
-
-                val quantized = (Color.alpha(color) shr 5 shl 15) or
-
-                    (Color.red(color) shr 5 shl 10) or
-
-                    (Color.green(color) shr 5 shl 5) or
-
-                    (Color.blue(color) shr 5)
-
-                signature = signature * 31L + quantized
-
-                x += step
-
-            }
-
-            y += step
-
-        }
-
-        return signature
-
-    }
-
-
-
-
-
-
-    /** Preserve a notification badge above the neutral tint applied to unselected items. */
-    /** Exclude the badge from the item that receives the unselected colour tint. */
-    /**
-
-     * QQ uses both 165 px and 217 px tab shells. More importantly, its first
-
-     * launch may initially center the icon row in the full 217 px shell and
-
-     * later move it into the upper 165 px content band without changing the
-
-     * shell geometry. Locate the actual transparent icon/text pixels and map
-
-     * their vertical centre into our canonical row instead of cropping at y=0.
-
-     */
-
-    private fun captureNormalizedQqNavigation(source: ViewGroup, target: Bitmap) {
-
-        val scratch = navigationCaptureScratch
-
-            ?.takeIf { !it.isRecycled && it.width == source.width && it.height == source.height }
-
-            ?: Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also {
-
-                navigationCaptureScratch?.recycle()
-
-                navigationCaptureScratch = it
-
-            }
-
-        val rawCanvas = Canvas(scratch)
-
-        rawCanvas.drawColor(Color.TRANSPARENT, BlendMode.CLEAR)
-
-        source.draw(rawCanvas)
-
-
-
-        val recording = Canvas(target)
-
-        recording.drawColor(Color.TRANSPARENT, BlendMode.CLEAR)
-
-        val splitY = (QQ_ICON_LABEL_SPLIT_DP * density).roundToInt()
-
-            .coerceIn(1, scratch.height)
-
-        val iconBand = findNavigationContentBand(scratch, 0, splitY)
-
-        val labelBand = findNavigationContentBand(scratch, splitY, scratch.height)
-
-        if (iconBand != null && labelBand != null) {
-
-            val iconShift = QQ_CANONICAL_ICON_CENTER_DP * density -
-
-                (iconBand.first + iconBand.second + 1) / 2f
-
-            val labelShift = QQ_CANONICAL_LABEL_CENTER_DP * density -
-
-                (labelBand.first + labelBand.second + 1) / 2f
-
-            recording.drawBitmap(
-
-                scratch,
-
-                Rect(0, 0, scratch.width, splitY),
-
-                RectF(0f, iconShift, scratch.width.toFloat(), splitY + iconShift),
-
-                snapshotCopyPaint,
-
-            )
-
-            recording.drawBitmap(
-
-                scratch,
-
-                Rect(0, splitY, scratch.width, scratch.height),
-
-                RectF(
-
-                    0f,
-
-                    splitY + labelShift,
-
-                    scratch.width.toFloat(),
-
-                    scratch.height + labelShift,
-
-                ),
-
-                snapshotCopyPaint,
-
-            )
-
-            lastNavigationNormalization =
-
-                "i${iconBand.first}-${iconBand.second}:$iconShift," +
-
-                    "l${labelBand.first}-${labelBand.second}:$labelShift/${source.height}"
-
-        } else {
-
-            val contentBand = findNavigationContentBand(scratch, 0, scratch.height, 0.8f)
-
-            val shiftY = contentBand?.let { (top, bottom) ->
-
-                target.height / 2f - (top + bottom + 1) / 2f
-
-            }?.coerceIn(-source.height / 2f, source.height / 2f) ?: 0f
-
-            recording.save()
-
-            recording.translate(0f, shiftY)
-
-            recording.drawBitmap(scratch, 0f, 0f, snapshotCopyPaint)
-
-            recording.restore()
-
-            lastNavigationNormalization = contentBand?.let { (top, bottom) ->
-
-                "$top-$bottom/${source.height}:$shiftY"
-
-            } ?: "raw/${source.height}:0"
-
-        }
-
-    }
-
-
-
-    private fun findNavigationContentBand(
-
-        bitmap: Bitmap,
-
-        startY: Int,
-
-        endY: Int,
-
-        maximumRowFraction: Float = 0.22f,
-
-    ): Pair<Int, Int>? {
-
-        val width = bitmap.width
-
-        val height = bitmap.height
-
-        if (width <= 0 || height <= 0) return null
-
-        val pixels = IntArray(width * height)
-
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-
-        val maximumContentPixelsPerRow = (width * maximumRowFraction).toInt().coerceAtLeast(3)
-
-        var top = height
-
-        var bottom = -1
-
-        for (y in startY.coerceAtLeast(0) until endY.coerceAtMost(height)) {
-
-            var visiblePixels = 0
-
-            val row = y * width
-
-            for (x in 0 until width) {
-
-                if ((pixels[row + x] ushr 24) >= 12) visiblePixels++
-
-            }
-
-            // Ignore empty rows and full-width shell/divider surfaces. The
-
-            // remaining alpha belongs to the three icon/label slots.
-
-            if (visiblePixels in 2 until maximumContentPixelsPerRow) {
-
-                if (top == height) top = y
-
-                bottom = y
-
-            }
-
-        }
-
-        return if (bottom >= top) top to bottom else null
 
     }
 
@@ -5565,139 +5046,6 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-    /** Draws the three default QQ tab icons without QQTabDragAnimationView. */
-
-    private fun drawQqStaticNavigation(canvas: Canvas, extraScale: Float) {
-
-        if (slotCount != 3 || width <= 0 || height <= 0) return
-
-        val slotWidth = tabWidthPx()
-
-        val horizontalPadding = 4f * density
-
-        val iconSize = 28f * density
-
-        val iconCenterY = 20f * density
-
-        val labelBaseline = 53f * density
-
-        val unselectedColor = if (isDarkGlass()) Color.WHITE else QQ_DEFAULT_DARK_COLOR
-
-        val itemScale = config.iconScale * extraScale
-
-        qqStaticLabelPaint.textSize = 12f * resources.displayMetrics.scaledDensity
-
-
-
-        for ((visualIndex, index) in enabledNavigationIndices().withIndex()) {
-
-            val selected = index == selectedIndex
-
-            val bitmap = (if (selected) qqSelectedIconBitmaps else qqNormalIconBitmaps)[index] ?: continue
-
-            val centerX = horizontalPadding + (visualIndex + 0.5f) * slotWidth
-
-            val color = if (selected) QQ_DEFAULT_ACCENT_COLOR else unselectedColor
-
-            canvas.save()
-
-            canvas.scale(itemScale, itemScale, centerX, height / 2f)
-
-
-
-            qqStaticIconPaint.colorFilter = BlendModeColorFilter(color, BlendMode.SRC_IN)
-
-            qqStaticIconPaint.alpha = if (selected) 255 else 235
-
-            val iconRect = RectF(
-
-                centerX - iconSize / 2f,
-
-                iconCenterY - iconSize / 2f,
-
-                centerX + iconSize / 2f,
-
-                iconCenterY + iconSize / 2f,
-
-            )
-
-            canvas.drawBitmap(bitmap, null, iconRect, qqStaticIconPaint)
-
-
-
-            qqStaticLabelPaint.color = color
-
-            qqStaticLabelPaint.alpha = if (selected) 255 else 235
-
-            canvas.drawText(QQ_TAB_LABELS[index], centerX, labelBaseline, qqStaticLabelPaint)
-
-            canvas.restore()
-
-        }
-
-        qqStaticIconPaint.colorFilter = null
-
-        qqStaticIconPaint.alpha = 255
-
-        qqStaticLabelPaint.alpha = 255
-
-    }
-
-
-
-    private fun hasQqStaticIcons(): Boolean =
-
-        qqNormalIconBitmaps.size == 3 && qqSelectedIconBitmaps.size == 3 &&
-
-            qqNormalIconBitmaps.all { it != null } && qqSelectedIconBitmaps.all { it != null }
-
-
-
-    private fun loadQqTabBitmap(fileName: String): Bitmap? = runCatching {
-
-        javaClass.classLoader
-
-            ?.getResourceAsStream("qq_icons/$fileName")
-
-            ?.use(BitmapFactory::decodeStream)
-
-    }.onFailure { error ->
-
-        XposedBridge.log("[OfflineGlass][QQStaticIcons] $fileName: $error")
-
-    }.getOrNull()
-
-
-
-    /** Draw JD's cached icons with theme-based color tinting, scaled by the
-
-     *  slot transform factor to match the visual slot size. The entire cached
-
-     *  slot (icon + label) is drawn with correct aspect ratio; no separate
-
-     *  label text is drawn to avoid double-text. */
-
-
-    /**
-
-     * Draw Weibo's own light/dark, selected/unselected assets in LiquidTab's
-
-     * Draw Weibo's own light/dark, selected/unselected assets in LiquidTab's
-
-     * stable coordinate space. The native row stays attached only as the page
-
-     * controller and badge source, so feed cards and transient tab animations
-
-     * can never be captured into the liquid bar.
-
-     */
-
-
-
-
-
-
-
     private fun drawAdapterNavigation(canvas: Canvas, extraScale: Float, selectedSlot: Int = selectedIndex) {
         appNavigationState?.prepare(navigationSource) { delay, action -> postDelayed(action, delay) }
         val frame = adapterNavigationFrame(extraScale, selectedSlot)
@@ -6036,151 +5384,6 @@ context.packageName.takeIf { targetAdapter?.projectedNavigationScale != 1f } ->
         navigationPaint.colorFilter = null
 
         navigationPaint.alpha = 255
-
-    }
-
-
-
-
-    /**
-
-     * QQ's unread badge belongs to the native tab child rather than the static
-
-     * icon. Paint that child as the final layer so its original red artwork is
-
-     * never included in the blue selected-icon mask.
-
-     */
-
-    private fun drawQqBadgeOverlay(canvas: Canvas) {
-
-        if (slotCount != 3) return
-
-        val source = navigationSource?.takeIf { it.width > 0 && it.height > 0 } ?: return
-
-        val container = findSlotContainer() ?: return
-
-        val sourceLocation = IntArray(2).also(source::getLocationInWindow)
-
-        for (index in 0 until min(container.childCount, slotCount)) {
-
-            if (isNavigationEntryDisabled(index)) continue
-
-            val visualIndex = enabledNavigationIndices().indexOf(index)
-
-            if (visualIndex < 0) continue
-
-            val transform = sourceTransformForSlot(
-
-                source.width,
-
-                source.height,
-
-                index,
-
-                visualIndex,
-
-            )
-
-            val item = container.getChildAt(index)
-
-            val stack = ArrayDeque<Pair<View, Int>>()
-
-            stack += item to 0
-
-            while (stack.isNotEmpty()) {
-
-                val (candidate, depth) = stack.removeLast()
-
-                if (candidate.javaClass.name == QQ_BADGE_CLASS &&
-
-                    candidate.visibility == View.VISIBLE && candidate.width > 0 && candidate.height > 0
-
-                ) {
-
-                    val badgeLocation = IntArray(2).also(candidate::getLocationInWindow)
-
-                    val centerX = transform.dx +
-
-                        (badgeLocation[0] - sourceLocation[0] + candidate.width / 2f) * transform.scale
-
-                    val centerY = transform.dy +
-
-                        (badgeLocation[1] - sourceLocation[1] + candidate.height / 2f) * transform.scale
-
-                    val badgeScale = max(
-
-                        transform.scale,
-
-                        QQ_BADGE_MIN_HEIGHT_DP * density / candidate.height.coerceAtLeast(1),
-
-                    )
-
-                    val save = canvas.save()
-
-                    canvas.translate(
-
-                        centerX - candidate.width * badgeScale / 2f,
-
-                        centerY - candidate.height * badgeScale / 2f,
-
-                    )
-
-                    canvas.scale(badgeScale, badgeScale)
-
-                    val oldAlpha = candidate.alpha
-
-                    candidate.alpha = 1f
-
-                    candidate.draw(canvas)
-
-                    candidate.alpha = oldAlpha
-
-                    canvas.restoreToCount(save)
-
-                    break
-
-                }
-
-                if (candidate is ViewGroup && depth < 6) {
-
-                    for (childIndex in candidate.childCount - 1 downTo 0) {
-
-                        stack += candidate.getChildAt(childIndex) to (depth + 1)
-
-                    }
-
-                }
-
-            }
-
-        }
-
-    }
-
-
-
-    private fun readInstanceField(instance: Any, name: String): Any? {
-
-        var type: Class<*>? = instance.javaClass
-
-        while (type != null) {
-
-            val field = runCatching { type.getDeclaredField(name) }.getOrNull()
-
-            if (field != null) {
-
-                field.isAccessible = true
-
-                return runCatching { field.get(instance) }.getOrNull()
-
-            }
-
-            type = type.superclass
-
-        }
-
-        return null
 
     }
 
@@ -7087,9 +6290,9 @@ internal fun hasUsableBackdrop(): Boolean =
             signature = signature * 31L + view.height
 
             if (safeSceneViews != null) {
-                val location = IntArray(2).also(view::getLocationInWindow)
-                signature = signature * 31L + location[0]
-                signature = signature * 31L + location[1]
+                view.getLocationInWindow(sceneChildLocation)
+                signature = signature * 31L + sceneChildLocation[0]
+                signature = signature * 31L + sceneChildLocation[1]
             }
 
         }
@@ -8136,17 +7339,6 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
 
 
-    private val transparentDrawable by lazy {
-
-        android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
-
-    }
-
-
-
-
-
-
     private fun stabilizeLiftedHostPosition() {
 
         if (targetAdapter?.hostLiftDp == null) return
@@ -8483,20 +7675,6 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
 
 
-    private var meituanTakeoutSuppressDiagAt = 0L
-
-
-
-    private var meituanTakeoutBgRestoreCount = 0
-
-    private var meituanTakeoutTabLineRestoreCount = 0
-
-    private var meituanTakeoutChainRestoreCount = 0
-
-    private var meituanTakeoutPagerRestoreCount = 0
-
-    private var meituanTakeoutIndicatorBg: View? = null
-
     private var compositorSurfaceProbeScheduled = false
 
     private var compositorSurfaceProbeRunning = false
@@ -8641,93 +7819,6 @@ internal fun drawOuterGlass(canvas: Canvas) {
         } else 1
         return compositorSurfaceVsyncTick % stride == 0
     }
-
-
-    /** Throttled dump of the native bar chain: pinpoints which layer still
-
-     *  paints the white residual strip when background clearing is not enough. */
-
-    private fun logMeituanTakeoutSuppressDiag(source: ViewGroup) {
-
-        val sb = StringBuilder("suppressDiag source=").append(source.javaClass.simpleName)
-
-        var node: ViewGroup? = source.parent as? ViewGroup
-
-        var guard = 0
-
-        while (node != null && guard++ < 6 && node.id != android.R.id.content) {
-
-            sb.append(" up").append(guard)
-
-                .append("=").append(node.javaClass.simpleName)
-
-                .append("/id=").append(meituanTakeoutIdName(node))
-
-                .append("/").append(node.width).append("x").append(node.height)
-
-                .append("@y").append(node.top)
-
-                .append("/bg=").append(node.background?.javaClass?.simpleName ?: "null")
-
-                .append("/fg=").append(node.foreground?.javaClass?.simpleName ?: "null")
-
-                .append("/alpha=").append(node.alpha)
-
-            node = node.parent as? ViewGroup
-
-        }
-
-        val content = source.rootView.findViewById<ViewGroup>(android.R.id.content)
-
-        if (content != null) {
-
-            sb.append(" contentChildren=").append(content.childCount)
-
-            for (index in 0 until content.childCount) {
-
-                val child = content.getChildAt(index)
-
-                sb.append(" c").append(index)
-
-                    .append("=").append(child.javaClass.simpleName)
-
-                    .append("/id=").append(meituanTakeoutIdName(child))
-
-                    .append("/").append(child.width).append("x").append(child.height)
-
-                    .append("@y").append(child.top)
-
-                    .append("/bg=").append(child.background?.javaClass?.simpleName ?: "null")
-
-                    .append("/vis=").append(child.visibility)
-
-                    .append("/alpha=").append(child.alpha)
-
-            }
-
-        }
-
-        sb.append(" restoreCounters bg=").append(meituanTakeoutBgRestoreCount)
-
-            .append(" tabLine=").append(meituanTakeoutTabLineRestoreCount)
-
-            .append(" chain=").append(meituanTakeoutChainRestoreCount)
-
-            .append(" pager=").append(meituanTakeoutPagerRestoreCount)
-
-            .append(" indicatorBgVis=").append(meituanTakeoutIndicatorBg?.visibility ?: -1)
-
-        android.util.Log.i("WmGlassDiag", sb.toString())
-
-    }
-
-
-
-    private fun meituanTakeoutIdName(view: View): String = runCatching {
-
-        if (view.id == View.NO_ID) "none" else view.resources.getResourceEntryName(view.id)
-
-    }.getOrDefault("err")
 
     /** Adapter entry point for the shared optical surface renderer. */
     internal fun updateOpticalSurfacePipeline(enabled: Boolean) {
@@ -9927,18 +9018,9 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
         if (source == null) return
 
         val usesStaticRenderer =
-
-            (false && hasQqStaticIcons()) ||
-
-                targetAdapter?.ownsNavigationDrawing == true ||
-
+            targetAdapter?.ownsNavigationDrawing == true ||
                 targetAdapter?.hideRedrawnNavigationSource == true ||
-
-                false ||
-
-                targetAdapter?.usesOpticalSurfacePipeline == true ||
-
-                targetAdapter?.ownsNavigationDrawing == true
+                targetAdapter?.usesOpticalSurfacePipeline == true
 
         if (!usesStaticRenderer) return
 
@@ -10429,7 +9511,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
         }
 
-        val hostLocation = IntArray(2).also(::getLocationInWindow)
+        val hostLocation = selectionHostLocation.also(::getLocationInWindow)
 
         return candidates
 
@@ -10437,9 +9519,9 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
             .map { selected ->
 
-                val viewLocation = IntArray(2).also(selected::getLocationInWindow)
+                selected.getLocationInWindow(selectionChildLocation)
 
-                val center = viewLocation[0] - hostLocation[0] + selected.width / 2f
+                val center = selectionChildLocation[0] - hostLocation[0] + selected.width / 2f
 
                 val index = ((center - 4f * density) / tabWidthPx()).toInt().coerceIn(0, slotCount - 1)
 
@@ -10457,31 +9539,25 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
 
 
-    private fun selectionStateScore(root: View): Int {
+    private fun selectionStateScore(root: View, depth: Int = 0): Int {
 
         var score = 0
 
-        val stack = ArrayDeque<Pair<View, Int>>()
+        if (root.isShown) {
 
-        stack += root to 0
+            if (root.isSelected) score += 100 - depth.coerceAtMost(20)
 
-        while (stack.isNotEmpty()) {
+            if (root.isActivated) score += 80 - depth.coerceAtMost(20)
 
-            val (view, depth) = stack.removeLast()
+            if (root.isPressed) score += 20 - depth.coerceAtMost(10)
 
-            if (view.isShown) {
+        }
 
-                if (view.isSelected) score += 100 - depth.coerceAtMost(20)
+        if (root is ViewGroup && depth < 6) {
 
-                if (view.isActivated) score += 80 - depth.coerceAtMost(20)
+            for (index in 0 until root.childCount) {
 
-                if (view.isPressed) score += 20 - depth.coerceAtMost(10)
-
-            }
-
-            if (view is ViewGroup && depth < 6) {
-
-                for (index in 0 until view.childCount) stack += view.getChildAt(index) to (depth + 1)
+                score += selectionStateScore(root.getChildAt(index), depth + 1)
 
             }
 
@@ -10537,11 +9613,13 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
             if (group.childCount in (slotCount - 1).coerceAtLeast(2)..(slotCount + 1) && depth < bestDepth) {
 
-                val laidOut = (0 until group.childCount).count {
+                var laidOut = 0
+
+                for (it in 0 until group.childCount) {
 
                     val child = group.getChildAt(it)
 
-                    child.width > 0 && child.height > 0
+                    if (child.width > 0 && child.height > 0) laidOut++
 
                 }
 
@@ -11067,10 +10145,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
 
 
     private fun wantsRootSurfaceOpticalPipeline(): Boolean =
-
-        targetAdapter?.usesDirectOpticalBackdropMode == true || isOpticalSurfaceSelected() ||
-
-            false
+        targetAdapter?.usesDirectOpticalBackdropMode == true || isOpticalSurfaceSelected()
 
 
 
@@ -11117,11 +10192,7 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
      *  compositor thread, never requeued from the copy callback. */
 
     private fun usesCompositorSurfaceProbe(): Boolean =
-
-        false ||
-
-            targetAdapter?.usesDirectOpticalBackdropMode == true ||
-
+        targetAdapter?.usesDirectOpticalBackdropMode == true ||
             isOpticalSurfaceSelected()
 
 
@@ -11553,11 +10624,7 @@ internal fun isDarkGlass(): Boolean {
         root.viewTreeObserver.addOnScrollChangedListener {
 
             val isMessageTab = (targetAdapter?.scrollStopHideTab(selectedIndex) == true) ||
-                (appNavigationState?.pageRequiresScrollStopHide(selectedIndex) == true) ||
-
-                (false &&
-
-                    (selectedIndex == MEITUAN_TAKEOUT_ORDER_INDEX || selectedIndex == MEITUAN_TAKEOUT_PROFILE_INDEX))
+                (appNavigationState?.pageRequiresScrollStopHide(selectedIndex) == true)
 
             if (isMessageTab) {
 
@@ -11593,231 +10660,6 @@ internal fun isDarkGlass(): Boolean {
         }
 
         msgScrollListenerAttached = true
-
-    }
-
-
-
-    /**
-
-     * WeChat keeps its main launcher and the pull-down mini-program surface in
-
-     * the same Activity, so source visibility alone cannot distinguish them.
-
-     * Identify the actual mini-program panel from its stable, user-visible
-
-     * labels instead of relying on version-specific resource ids. The cached
-
-     * state is cleared on the first frame those labels disappear, allowing the
-
-     * reverse bar animation to begin immediately when the chat list returns.
-
-     */
-
-
-
-
-    /**
-
-     * QQ keeps the home tab fragment alive underneath profile/settings pages.
-
-     * Those pages are inserted as later full-screen siblings of the branch
-
-     * containing QQTabLayout. Matching that actual draw order avoids both the
-
-     * old chat-only special case and the unsafe parent-alpha workaround.
-
-     */
-
-    private fun hasQqForegroundPageLayer(activity: Activity?): Boolean {
-
-        val source = navigationSource ?: return false
-
-        val content = activity?.findViewById<ViewGroup>(android.R.id.content) ?: return false
-
-        val contentRect = Rect()
-
-        if (!content.getGlobalVisibleRect(contentRect) || contentRect.isEmpty) return false
-
-        val descriptions = ArrayList<String>()
-
-        var branch: View = source
-
-        repeat(12) {
-
-            val parent = branch.parent as? ViewGroup ?: return@repeat
-
-            val branchIndex = parent.indexOfChild(branch)
-
-            for (index in (branchIndex + 1).coerceAtLeast(0) until parent.childCount) {
-
-                val sibling = parent.getChildAt(index)
-
-                if (sibling === this || sibling in suppressedOriginalChrome) continue
-
-                val group = sibling as? ViewGroup
-
-                val visibleRect = Rect()
-
-                val visiblyOnScreen = sibling.getGlobalVisibleRect(visibleRect) &&
-
-                    !visibleRect.isEmpty && visibleRect.width() > 2f * density
-
-                val fullScreenLayer = sibling.visibility == View.VISIBLE && sibling.alpha > 0.01f &&
-
-                    visiblyOnScreen && visibleRect.height() >= contentRect.height() * 0.72f
-
-                if (fullScreenLayer) {
-
-                    descriptions += "${sibling.javaClass.name}#${sibling.id}:children=${group?.childCount ?: -1}"
-
-                    if (sibling.containsViewClass(QQ_SETTING_ME_LAYOUT_CLASS, 5)) {
-
-                        logQqLayerSignature(descriptions)
-
-                        return true
-
-                    }
-
-                }
-
-            }
-
-            if (parent === content) {
-
-                logQqLayerSignature(descriptions)
-
-                return false
-
-            }
-
-            branch = parent
-
-        }
-
-        logQqLayerSignature(descriptions)
-
-        return false
-
-    }
-
-
-
-    private fun View.containsViewClass(className: String, maxDepth: Int): Boolean {
-
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        stack += this to 0
-
-        while (stack.isNotEmpty()) {
-
-            val (view, depth) = stack.removeLast()
-
-            if (view.javaClass.name == className && view.visibility == View.VISIBLE && view.alpha > 0.01f) return true
-
-            if (view is ViewGroup && depth < maxDepth) {
-
-                for (index in 0 until view.childCount) stack += view.getChildAt(index) to (depth + 1)
-
-            }
-
-        }
-
-        return false
-
-    }
-
-
-
-    private fun logQqLayerSignature(descriptions: List<String>) {
-
-        val signature = descriptions.joinToString("|").ifEmpty { "home" }
-
-        if (signature == lastQqLayerSignature) return
-
-        lastQqLayerSignature = signature
-
-        XposedBridge.log("[OfflineGlass][QQLayers] $signature")
-
-    }
-
-
-
-    private fun containsActiveQqChatFragment(activity: Activity?): Boolean {
-
-        if (activity == null) return false
-
-        val manager = runCatching { XposedHelpers.callMethod(activity, "getSupportFragmentManager") }
-
-            .getOrElse {
-
-                runCatching { XposedHelpers.callMethod(activity, "getFragmentManager") }.getOrNull()
-
-            } ?: return false
-
-        return containsActiveQqChatFragment(manager, 0)
-
-    }
-
-
-
-    private fun containsActiveQqChatFragment(manager: Any, depth: Int): Boolean {
-
-        if (depth > 5) return false
-
-        val fragments = runCatching { XposedHelpers.callMethod(manager, "getFragments") as? Iterable<*> }
-
-            .getOrNull() ?: return false
-
-        for (fragment in fragments) {
-
-            fragment ?: continue
-
-            val hidden = runCatching { XposedHelpers.callMethod(fragment, "isHidden") as? Boolean }
-
-                .getOrNull() == true
-
-            if (hidden) continue
-
-            val active = runCatching { XposedHelpers.callMethod(fragment, "isResumed") as? Boolean }
-
-                .getOrNull() == true ||
-
-                runCatching { XposedHelpers.callMethod(fragment, "isVisible") as? Boolean }
-
-                    .getOrNull() == true ||
-
-                ((runCatching { XposedHelpers.callMethod(fragment, "getView") }.getOrNull() as? View)?.isShown == true)
-
-            if (!active) continue
-
-            val name = fragment.javaClass.name
-
-            if (
-
-                name == "com.tencent.mobileqq.activity.ChatFragment" ||
-
-                name.endsWith("AIOFragment") ||
-
-                (name.contains(".aio.") && name.endsWith("Fragment"))
-
-            ) {
-
-                return true
-
-            }
-
-            val childManager = runCatching {
-
-                XposedHelpers.callMethod(fragment, "getChildFragmentManager")
-
-            }.getOrNull()
-
-            if (childManager != null && containsActiveQqChatFragment(childManager, depth + 1)) return true
-
-        }
-
-        return false
 
     }
 
@@ -11898,40 +10740,7 @@ internal fun isDarkGlass(): Boolean {
 
         const val PAGE_VISIBILITY_INTERVAL_MS = 16L
 
-
-        const val QQ_BOTTOM_BLUR_CLASS = "com.tencent.qui.quiblurview.QQBlurViewWrapper"
-
-        const val QQ_BADGE_CLASS = "com.tencent.mobileqq.quibadge.QUIBadge"
-
-        const val QQ_BADGE_MIN_HEIGHT_DP = 16f
-
-        const val QQ_BOTTOM_CHROME_PROBE_INTERVAL_MS = 80L
-
-        const val QQ_VISIBILITY_ANIMATION_Z_DP = 64f
-
-        const val QQ_STEADY_TRANSLATION_Z_DP = 2f
-
-        // Detection parameters for the pull-down "Recent" drawer we get when
-
-        // the chat list is scrolled to top and pulled. Hides the liquid bar
-
-        // while the drawer is open to avoid overlap.
-
-
-
-
-
-
-        const val FILE_MANAGER_ACTION_BAR_ID = "split_action_bar"
-
-        const val FILE_MANAGER_BOTTOM_NAV_ID = "bottom_navigation_container"
-
         const val MODULE_PACKAGE = io.github.offlineglass.config.ConfigContract.MODULE_PACKAGE
-
-
-
-
-
 
         const val OPTICAL_BAR_VISIBILITY_DURATION_MS = 300L
 
@@ -11959,90 +10768,9 @@ internal fun isDarkGlass(): Boolean {
 
         val OPTICAL_BAR_HIDE_INTERPOLATOR = PathInterpolator(0.4f, 0f, 1f, 1f)
 
-        const val MEITUAN_SELECTION_SETTLE_MS = 220L
-
-        const val MEITUAN_TAKEOUT_ORDER_INDEX = 3
-
-        const val MEITUAN_TAKEOUT_PROFILE_INDEX = 4
-
-        // The curve remains translucent through most of its height, while the
-
-        // last pixel reaches the exact navigation-surface colour for a seam-free join.
-
-        // Softened transition removed: blend now spans from gesture surface
-
-        // top to screen bottom (no solid zone), driven by inset geometry.
-
-
-
-
-
-
-        const val QQ_TARGET_ICON_DP = 28f
-
-        const val QQ_NATIVE_ICON_DP = 27f
-
-        const val QQ_SOURCE_ROW_HEIGHT_DP = 54f
-
-        const val QQ_ICON_LABEL_SPLIT_DP = 31.5f
-
-        const val QQ_CANONICAL_ICON_CENTER_DP = 19.25f
-
-        const val QQ_CANONICAL_LABEL_CENTER_DP = 40f
-
         const val DIAGNOSTIC_TAG = "OfflineGlassGeom"
 
-        const val QQ_SETTING_ME_LAYOUT_CLASS = "com.tencent.mobileqq.widget.QQSettingMeRelativeLayout"
-
         const val KERNEL_SU_ACCENT_COLOR = 0xFF0A84FF.toInt()
-
-        // Match Bilibili's compact icon/label silhouette. Xiaomi Community's
-
-        // live drawable uses a padded 2x source box, so scale both paths in
-
-        // lockstep or the server-provided icon would remain visibly smaller.
-
-        // Amap home bar: its own tab row lays every cell out as icon(left)+label
-        // (right) plus a persistent selection halo behind the icon, so the generic
-        // projection shows a left-shifted icon with leftover native highlights.
-        // We extract the default icon artwork and label per cell at runtime and
-        // re-draw them centred in each slot over the clean liquid glass.
-
-        // 1.15 -> *1.1: icons enlarged again to 1.1x of the previous size.
-
-        // Icon pulled down and label pulled up symmetrically to tighten the gap.
-
-        const val MEITUAN_TAKEOUT_SCROLL_PROBE_INTERVAL_MS = 160L
-
-        const val QQ_DEFAULT_ACCENT_COLOR = 0xFF0099FF.toInt()
-
-        const val QQ_DEFAULT_DARK_COLOR = 0xFF191919.toInt()
-
-        val QQ_TAB_LABELS = arrayOf("消息", "联系人", "动态")
-
-        val QQ_NORMAL_ICON_FILES = arrayOf(
-
-            "message_normal.png",
-
-            "contact_normal.png",
-
-            "dynamic_normal.png",
-
-        )
-
-        val QQ_SELECTED_ICON_FILES = arrayOf(
-
-            "message_selected.png",
-
-            "contact_selected.png",
-
-            "dynamic_selected.png",
-
-        )
-
-        val MEITUAN_TAKEOUT_LABELS = arrayOf("首页", "神券", "活动", "订单", "我的")
-
-
 
         const val ROUNDED_RECT_SDF = """
 

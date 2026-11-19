@@ -159,6 +159,10 @@ private class ScannerSession(activity: Activity, private val spec: TargetSpec) {
         TargetAdapterRegistry.forSpec(spec)?.beforeNavigationScan(activity)
         if (candidate == null) return
         installed = GlassInstaller.install(activity, candidate.view, candidate.slotCount, config, spec)
+        if (installed) {
+            listener?.let { if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnGlobalLayoutListener(it) }
+            listener = null
+        }
     }
 
     fun dispose() {

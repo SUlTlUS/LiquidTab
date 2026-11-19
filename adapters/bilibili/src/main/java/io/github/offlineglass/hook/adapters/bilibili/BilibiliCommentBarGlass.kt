@@ -245,12 +245,15 @@ internal class BilibiliCommentBarGlass(private val row: View, compose: Boolean =
                 ?: if (dark) 0xff17181a.toInt() else Color.WHITE
         }
 
+        private val rowOrigin = IntArray(2)
+        private val viewPosition = IntArray(2)
+
         /** View rect expressed in the coordinate system of [row]'s background canvas. */
         fun rectIn(row: View, view: View): Rect {
-            val origin = IntArray(2).also(row::getLocationInWindow)
-            val position = IntArray(2).also(view::getLocationInWindow)
-            val left = position[0] - origin[0]
-            val top = position[1] - origin[1]
+            row.getLocationInWindow(rowOrigin)
+            view.getLocationInWindow(viewPosition)
+            val left = viewPosition[0] - rowOrigin[0]
+            val top = viewPosition[1] - rowOrigin[1]
             return Rect(left, top, left + view.width, top + view.height)
         }
     }
