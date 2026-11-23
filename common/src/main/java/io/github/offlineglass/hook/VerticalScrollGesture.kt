@@ -1,9 +1,9 @@
-package io.github.offlineglass.hook.adapters.netease
+package io.github.offlineglass.hook
 
 import kotlin.math.abs
 
-/** Converts a single vertical user drag to the original MeloX 18px direction gate. */
-internal class NeteaseScrollGesture(private val touchSlop: Float) {
+/** Locks a drag to its original axis and reports vertical direction after 18 px. */
+internal class VerticalScrollGesture(private val touchSlop: Float) {
     private var active = false
     private var axis = 0 // 0 undecided, 1 vertical, 2 horizontal
     private var startX = 0f
@@ -20,7 +20,7 @@ internal class NeteaseScrollGesture(private val touchSlop: Float) {
         distance = 0f
     }
 
-    /** true collapses, false expands, null leaves the current state unchanged. */
+    /** True for upward finger motion, false for downward, null below the threshold. */
     fun move(x: Float, y: Float): Boolean? {
         if (!active || axis == 2) return null
         if (axis == 0) {
@@ -36,9 +36,9 @@ internal class NeteaseScrollGesture(private val touchSlop: Float) {
         if (distance * delta < 0f) distance = 0f
         distance += delta
         if (abs(distance) < 18f) return null
-        val collapse = distance > 0f
+        val upward = distance > 0f
         distance = 0f
-        return collapse
+        return upward
     }
 
     fun cancel() {

@@ -146,7 +146,7 @@ tasks.configureEach {
 }
 
 dependencies {
-    implementation("dev.liquidglass:liquidglass-ui:2.0.1")
+    implementation("dev.liquidglass:liquidglass-ui:2.1.2")
     testImplementation("junit:junit:4.13.2")
     adapters.forEach { (key, metadata) ->
         metadata.getProperty("dependencies", "").split(',')

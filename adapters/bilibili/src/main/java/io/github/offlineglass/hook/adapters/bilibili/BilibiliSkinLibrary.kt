@@ -29,12 +29,14 @@ internal object BilibiliSkinLibrary {
     private const val NAME = "name"
     private const val COVER = "cover"
     private const val EFFECT_PREVIEW = "effect-preview"
+    private const val COLORS = "garb-colors"
 
     data class Stored(
         val name: String,
         val images: Map<String, ByteArray>,
         val cover: ByteArray?,
         val effectPreview: ByteArray? = null,
+        val colors: Map<String, String> = emptyMap(),
     )
 
     private fun folder(context: Context) = File(context.noBackupFilesDir, DIRECTORY)
@@ -61,6 +63,7 @@ internal object BilibiliSkinLibrary {
         coverBytes: ByteArray?,
         images: Map<String, ByteArray>,
         effectPreviewBytes: ByteArray? = null,
+        colors: Map<String, String> = emptyMap(),
     ): String {
         require(images.isNotEmpty() && images.keys.all { it in BilibiliLocalSkin.keys }) { "没有可用的皮肤素材" }
         val folder = folder(context).apply { mkdirs() }
@@ -75,6 +78,7 @@ internal object BilibiliSkinLibrary {
                 if (coverBytes != null && coverBytes.isNotEmpty()) zip.write(COVER, coverBytes)
                 if (effectPreviewBytes != null && effectPreviewBytes.isNotEmpty())
                     zip.write(EFFECT_PREVIEW, effectPreviewBytes)
+                if (colors.isNotEmpty()) zip.write(COLORS, BilibiliGarbColors.encode(colors))
                 images.forEach { (asset, bytes) -> zip.write(asset, bytes) }
             }
             atomic.finishWrite(output)
@@ -98,6 +102,7 @@ internal object BilibiliSkinLibrary {
         var name = "本地皮肤"
         var cover: ByteArray? = null
         var effectPreview: ByteArray? = null
+        var colors = emptyMap<String, String>()
         val images = mutableMapOf<String, ByteArray>()
         var entry = zip.nextEntry
         while (entry != null) {
@@ -105,6 +110,7 @@ internal object BilibiliSkinLibrary {
                 NAME -> name = BilibiliLocalSkin.readBounded(zip, 800).toString(Charsets.UTF_8)
                 COVER -> cover = BilibiliLocalSkin.readBounded(zip, MAX_COVER_DOWNLOAD_BYTES)
                 EFFECT_PREVIEW -> effectPreview = BilibiliLocalSkin.readBounded(zip, MAX_COVER_DOWNLOAD_BYTES)
+                COLORS -> colors = BilibiliGarbColors.decode(BilibiliLocalSkin.readBounded(zip, 4096))
                 in BilibiliLocalSkin.keys -> images[asset] =
                     BilibiliLocalSkin.readBounded(zip, BilibiliLocalSkin.MAX_IMAGE_BYTES)
                 else -> error("Unexpected skin entry")
@@ -112,7 +118,7 @@ internal object BilibiliSkinLibrary {
             entry = zip.nextEntry
         }
         require(images.isNotEmpty()) { "皮肤素材已损坏" }
-        Stored(name, images, cover, effectPreview)
+        Stored(name, images, cover, effectPreview, colors)
     }
 
     @Synchronized
@@ -182,16 +188,28 @@ internal object BilibiliSkinLibrary {
 
     @Synchronized
     fun current(context: Context): String? = runCatching {
-        File(folder(context), CURRENT).takeIf { it.isFile }
-            ?.readText(Charsets.UTF_8)?.trim()?.takeIf(String::isNotEmpty)
+        AtomicFile(File(folder(context), CURRENT)).openRead().bufferedReader(Charsets.UTF_8).use {
+            it.readLine()?.trim()?.takeIf(BilibiliSkinIndex::validKey)
+        }
     }.getOrNull()
 
     @Synchronized
     fun setCurrent(context: Context, key: String?) {
         if (key != null) require(BilibiliSkinIndex.validKey(key)) { "无效的皮肤记录" }
         val folder = folder(context).apply { if (key != null) mkdirs() }
-        val file = File(folder, CURRENT)
-        if (key == null) file.delete() else file.writeText(key, Charsets.UTF_8)
+        val file = AtomicFile(File(folder, CURRENT))
+        if (key == null) {
+            file.delete()
+        } else {
+            val output = file.startWrite()
+            try {
+                output.write(key.toByteArray(Charsets.UTF_8))
+                file.finishWrite(output)
+            } catch (failure: Throwable) {
+                file.failWrite(output)
+                throw failure
+            }
+        }
     }
 
     fun hasImage(bytes: ByteArray): Boolean {
@@ -201,13 +219,21 @@ internal object BilibiliSkinLibrary {
     }
 
     /** Posters are often 1125x1620; sampling keeps them decodable without a hard pixel cap. */
-    fun decodeCover(bytes: ByteArray): Bitmap? {
+    fun decodeCover(bytes: ByteArray): Bitmap? = decodeSampled(bytes, maxEdge = 512)
+
+    /** Detail screen poster preserves full resolution up to 4096px on the longer edge. */
+    fun decodePoster(bytes: ByteArray): Bitmap? = decodeSampled(bytes, maxEdge = 4096)
+
+    /** Decode applied/preview skin textures (`head_bg`, `tail_bg`, `tail_icon_*`) without downsampling. */
+    fun decodeSkin(bytes: ByteArray): Bitmap? = decodeSampled(bytes, maxEdge = 4096)
+
+    private fun decodeSampled(bytes: ByteArray, maxEdge: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         if (bounds.outWidth.toLong() * bounds.outHeight > 32_000_000L) return null
         var sample = 1
-        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+        while (bounds.outWidth / sample > maxEdge || bounds.outHeight / sample > maxEdge) sample *= 2
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888

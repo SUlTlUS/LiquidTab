@@ -247,6 +247,9 @@ internal data class OpticalSurfaceLayout(
 internal interface AppNavigationState {
     fun meloXLabel(index: Int): String? = null
     fun meloXAccentColor(index: Int): Int? = null
+    val meloXMinimized: Boolean get() = false
+    fun expandMeloXIfMinimized(): Boolean = false
+    fun onMeloXChromeVisibilityChanged(visible: Boolean) = Unit
     /** Some native scenes contain GPU-only assets and cannot be drawn to a Bitmap Canvas. */
     val allowsSoftwareBackdropCapture: Boolean get() = true
     /** Lightweight adapter-owned work that runs from the shared pre-draw cadence. */
@@ -288,6 +291,19 @@ internal interface AppNavigationState {
     fun onNavigationSnapshotReady(snapshot: android.graphics.Bitmap, slotCount: Int) = Unit
     fun drawNavigationSnapshotOverlay(canvas: Canvas, frame: AdapterNavigationFrame,
                                       snapshot: android.graphics.Bitmap?) = Unit
+    /** Foreground slot icons drawn unclipped above the label snapshot in MeloX slots. */
+    fun drawMeloXNativeSlotForeground(
+        canvas: Canvas,
+        source: ViewGroup,
+        slot: View,
+        index: Int,
+        selected: Boolean,
+        targetWidth: Float,
+        targetHeight: Float,
+        slotOffsetX: Float,
+        slotOffsetY: Float,
+        slotScale: Float,
+    ) = Unit
     /** Whether the current app mode needs a sampled copy of content behind the bar. */
     fun requiresSampledBackdrop(): Boolean = true
     fun needsSurfaceBackdrop(): Boolean = false

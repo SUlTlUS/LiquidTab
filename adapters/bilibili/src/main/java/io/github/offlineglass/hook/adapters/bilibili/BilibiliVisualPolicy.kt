@@ -70,6 +70,13 @@ internal object BilibiliVisualPolicy {
     fun isIconSize(width: Float, height: Float, density: Float): Boolean =
         density > 0f && width > 0f && height > 0f && width <= 64f * density && height <= 64f * density
 
+    /** Matches slim horizontal tab-underline bars without catching square icons, pills or dividers. */
+    fun isSlimHorizontalBar(width: Float, height: Float, density: Float): Boolean =
+        density > 0f &&
+            height > 0f && height <= 12f * density &&
+            width >= 6f * density && width <= 200f * density &&
+            width > height
+
     fun protectsImage(name: String?): Boolean = name?.lowercase()?.let { value ->
         listOf("avatar", "face", "skin", "background", "badge", "cover", "logo", "pendant").any(value::contains) ||
             value.endsWith("_bg")

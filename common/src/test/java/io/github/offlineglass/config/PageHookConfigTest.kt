@@ -5,17 +5,22 @@ import org.junit.Test
 
 class PageHookConfigTest {
     @Test fun missingSettingsPreserveExistingEffects() {
-        assertEquals(PageHookConfig(true, true, true, true), PageHookConfig.read({ _, fallback -> fallback }))
+        assertEquals(PageHookConfig(true, true, true, true, true, true, true), PageHookConfig.read({ _, fallback -> fallback }))
     }
 
     @Test fun switchesRoundTripIndependentlyThroughPreferenceAndIpcKeys() {
-        for (topBar in listOf(false, true)) for (playback in listOf(false, true)) {
-            for (search in listOf(false, true)) for (favorites in listOf(false, true)) {
-                val value = PageHookConfig(topBar, playback, search, favorites)
-                val saved = mutableMapOf<String, Boolean>()
-                value.write { key, enabled -> saved[key] = enabled }
-                assertEquals(value, PageHookConfig.read({ key, fallback -> saved[key] ?: fallback }))
-                assertEquals(4, saved.size)
+        val states = listOf(false, true)
+        for (topBar in states) for (playback in states) {
+            for (search in states) for (favorites in states) {
+                for (home in states) for (following in states) for (listenPlayer in states) {
+                    val value = PageHookConfig(topBar, playback, search, favorites, home, following, listenPlayer)
+                    val saved = mutableMapOf<String, Boolean>()
+                    value.write { key, enabled -> saved[key] = enabled }
+                    assertEquals(value, PageHookConfig.read({ key, fallback -> saved[key] ?: fallback }))
+                    assertEquals(7, saved.size)
+                    assertEquals(topBar && home, value.homeTopBarEnabled)
+                    assertEquals(topBar && following, value.followingTopBarEnabled)
+                }
             }
         }
     }
@@ -24,12 +29,13 @@ class PageHookConfigTest {
         val saved = mapOf(
             PageHookConfig.KEY_TOP_BAR to true,
             PageHookConfig.KEY_FAVORITES to true,
+            PageHookConfig.KEY_FOLLOWING_TOP_BAR to true,
         )
         assertEquals(
-            PageHookConfig(true, false, false, true),
+            PageHookConfig(true, false, false, true, false, true, false),
             PageHookConfig.read(
                 { key, fallback -> saved[key] ?: fallback },
-                PageHookConfig(false, false, false, false),
+                PageHookConfig(false, false, false, false, false, false, false),
             ),
         )
     }

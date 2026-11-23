@@ -210,8 +210,11 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
             canvas.restoreToCount(stationary)
             for ((control, surface) in parts) {
                 if (surface.motionActive || control.foregroundDx != 0) surface.drawContent(canvas) {
-                    // Keep the clip in row coordinates; only the content moves.
-                    canvas.clipRect(control.ink)
+                    // The avatar must leave its native slot to align with the glass button.
+                    // Move its source clip with it while the outer capsule still clips the replay.
+                    val inkDx = if (control.avatar != null) control.foregroundDx else 0
+                    val ink = control.ink
+                    canvas.clipRect(ink.left + inkDx, ink.top, ink.right + inkDx, ink.bottom)
                     canvas.translate(control.foregroundDx.toFloat(), 0f)
                     canvas.drawRenderNode(node)
                 }

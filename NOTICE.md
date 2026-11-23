@@ -70,7 +70,7 @@ and SHA-256 provenance are documented in `docs/TOP_GLASS_SKETCH.md`.
 
 ## LiquidGlass UI 2.0 runtime
 
-The current tab bars consume `dev.liquidglass:liquidglass-ui:2.0.1` from the
+The current tab bars consume `dev.liquidglass:liquidglass-ui:2.1.0` from the
 local LiquidGlass Sketch distribution, including its transitive navigation and
 core artifacts. The upstream source is at `../liquidglass_sketch`; its license
 and attribution files remain in that project and the published artifacts.

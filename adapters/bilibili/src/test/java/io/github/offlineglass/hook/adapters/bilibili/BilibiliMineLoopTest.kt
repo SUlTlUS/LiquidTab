@@ -2,6 +2,7 @@ package io.github.offlineglass.hook.adapters.bilibili
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,23 +39,23 @@ class BilibiliMineLoopTest {
         assertEquals("mine_video", BilibiliMineLoopContract.MINE_VIDEO_ASSET)
     }
 
-    @Test fun theWatcherSeeksOnlyInsideTheTailWindowOfARealClip() {
-        assertTrue(BilibiliMineLoopContract.shouldEarlySeek(9850L, 10000L))
-        assertTrue(BilibiliMineLoopContract.shouldEarlySeek(9999L, 10000L))
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(9849L, 10000L))
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(0L, 10000L))
+    @Test fun steadyPlaybackOptionsApplyOnlyToPlayerCategory() {
+        assertEquals(0L, BilibiliMineLoopContract.overridePlayerOption(4, "packet-buffering", forceLoop = true))
+        assertEquals(0L, BilibiliMineLoopContract.overridePlayerOption(4, "framedrop", forceLoop = true))
+        assertEquals(0L, BilibiliMineLoopContract.overridePlayerOption(4, "sync-av-start", forceLoop = true))
+        assertEquals(0L, BilibiliMineLoopContract.overridePlayerOption(4, "loop", forceLoop = true))
+        assertNull(BilibiliMineLoopContract.overridePlayerOption(4, "loop", forceLoop = false))
+        assertNull(BilibiliMineLoopContract.overridePlayerOption(1, "packet-buffering", forceLoop = true))
+        assertNull(BilibiliMineLoopContract.overridePlayerOption(4, "mediacodec", forceLoop = true))
     }
 
-    @Test fun tooShortOrUnknownClipsAreLeftToTheHostLoop() {
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(500L, 600L))
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(450L, 500L))
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(0L, 0L))
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(-1L, 10000L))
-    }
-
-    @Test fun unknownTelemetryNeverTriggersASeek() {
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(-1L, -1L))
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(9850L, -1L))
-        assertFalse(BilibiliMineLoopContract.shouldEarlySeek(-1L, 10000L))
+    @Test fun detectsStaleMineVideoSourcesAcrossSchemeAndThemeSwitches() {
+        val other =
+            "file:///data/user/0/tv.danmaku.bili/no_backup/liquidtab-bilibili-extras/9999999999999999/mine_video"
+        assertFalse(BilibiliMineLoopContract.isStaleMineSource(injected, injected))
+        assertFalse(BilibiliMineLoopContract.isStaleMineSource(injected.removePrefix("file://"), injected))
+        assertTrue(BilibiliMineLoopContract.isStaleMineSource(injected, other))
+        assertTrue(BilibiliMineLoopContract.isStaleMineSource(injected, null))
+        assertFalse(BilibiliMineLoopContract.isStaleMineSource("https://upos.example.com/garb/mine.mp4", other))
     }
 }

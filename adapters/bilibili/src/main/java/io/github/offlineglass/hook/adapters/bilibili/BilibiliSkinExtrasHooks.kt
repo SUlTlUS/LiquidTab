@@ -28,6 +28,8 @@ internal object BilibiliSkinExtrasHooks {
         // Garb getters are called during the very first inflation, well before
         // any Activity reaches onPostResume. Resolve the context up front and
         // keep it cached so no getter has to wait for a lifecycle callback.
+        runCatching { BilibiliNativeSkinHooks.install(loader, ::context) }
+            .onFailure { BilibiliLog.i("native skin hooks: $it") }
         context()
         ensureSkinReceiver()
         XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
@@ -51,7 +53,7 @@ internal object BilibiliSkinExtrasHooks {
         // Refresh and progress hooks must install even when Garb is unavailable.
         installRefreshAnimation(loader)
         installPlayerProgressIcon(loader)
-        BilibiliMineLoopHooks.install(loader)
+        BilibiliMineLoopHooks.install(loader, ::context)
         BilibiliLog.i("extras hooks installed: garb=${garb != null}")
     }
 
@@ -99,33 +101,9 @@ internal object BilibiliSkinExtrasHooks {
         }
     }
 
-    /**
-     * Apply a new skin immediately: drop the TTL cache, rebuild the mine-page
-     * header, make every mounted SwipeRefreshLayout re-read its load-equip
-     * file, and repaint player seek bars that already have a stock thumb.
-     */
+    /** Refresh the native skin consumers after the local selection is committed. */
     fun notifySkinChanged(context: Context) {
         BilibiliLog.i("skin changed: applying")
-        BilibiliSkinExtrasStore.invalidateCurrent()
-        runCatching {
-            XposedHelpers.findClass(BilibiliThemeRefreshContract.GARB_BROADCAST, context.classLoader)
-                .getDeclaredMethod("a").invoke(null)
-        }.onFailure { BilibiliLog.i("GARB_CHANGE failed: $it") }
-        // The official "skin applied" broadcast carries the serialized Garb.
-        // Our getter hooks already put the local file:// paths into that JSON.
-        runCatching {
-            val garbClass = XposedHelpers.findClass(GARB, context.classLoader)
-            val current = XposedHelpers.findClass(
-                BilibiliThemeRefreshContract.GARB_MANAGER, context.classLoader)
-                .getDeclaredMethod("getCurGarb").invoke(null) ?: return@runCatching
-            XposedHelpers.findClass(BilibiliThemeRefreshContract.GARB_BROADCAST, context.classLoader)
-                .getDeclaredMethod("i", garbClass,
-                    Boolean::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType)
-                .apply { isAccessible = true }
-                .invoke(null, current, false, false, false)
-        }.onFailure { BilibiliLog.i("GARB_DATA broadcast failed: $it") }
         runCatching {
             val action = BilibiliThemeRefreshContract.loadEquipAction(context.packageName)
             context.sendBroadcast(Intent(action).setPackage(context.packageName))
@@ -135,10 +113,6 @@ internal object BilibiliSkinExtrasHooks {
             context.sendBroadcast(Intent(BilibiliThemeRefreshContract.INTERNAL_SKIN_ACTION)
                 .setPackage(context.packageName))
         }.onFailure { BilibiliLog.i("internal skin signal failed: $it") }
-        runCatching { BilibiliThemeRefreshHooks.refreshNow(context) }
-            .onFailure { BilibiliLog.i("refresh rebuild failed: $it") }
-        runCatching { BilibiliThemePlayIconHooks.refreshNow(context) }
-            .onFailure { BilibiliLog.i("thumb rebuild failed: $it") }
         BilibiliLog.i("skin changed: current=" +
             "${BilibiliSkinLibrary.current(context)}, loading=" +
             "${BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.LOADING)}, video=" +
@@ -170,8 +144,12 @@ internal object BilibiliSkinExtrasHooks {
         val ctx = context() ?: return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                BilibiliThemeRefreshHooks.refreshNow(c)
-                BilibiliThemePlayIconHooks.refreshNow(c)
+                BilibiliNativeSkinHooks.reload(c) {
+                    BilibiliLocalSkin.reload(c)
+                    BilibiliThemeRefreshHooks.refreshNow(c)
+                    BilibiliThemePlayIconHooks.refreshNow(c)
+                    BilibiliMineLoopHooks.refreshNow(c)
+                }
             }
         }
         val filter = IntentFilter(BilibiliThemeRefreshContract.INTERNAL_SKIN_ACTION)
@@ -189,6 +167,7 @@ internal object BilibiliSkinExtrasHooks {
         }.isSuccess
         if (ok) {
             skinReceiverRegistered = true
+            BilibiliNativeSkinHooks.reload(ctx)
             BilibiliLog.i("skin receiver registered")
         }
     }

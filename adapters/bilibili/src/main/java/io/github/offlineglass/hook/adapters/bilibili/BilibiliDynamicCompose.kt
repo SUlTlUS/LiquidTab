@@ -202,7 +202,7 @@ internal object BilibiliDynamicCompose {
         private var headerHeight = 0
         private var disposed = false
         private var failed = false
-        private var active = config.enabled && config.pageHooks.topBar
+        private var active = config.enabled && config.pageHooks.followingTopBarEnabled
         private var dark = false
         private var recordedConfig: GlassConfig? = null
         private var recordedDark = false
@@ -252,7 +252,7 @@ internal object BilibiliDynamicCompose {
         fun update(value: GlassConfig) {
             val wasEnabled = enabled
             config = value
-            active = value.enabled && value.pageHooks.topBar
+            active = value.enabled && value.pageHooks.followingTopBarEnabled
             val view = host.get() ?: return
             if (wasEnabled != enabled) {
                 if (enabled) BilibiliComposeInsets.set(view, headerHeight) else BilibiliComposeInsets.remove(view)

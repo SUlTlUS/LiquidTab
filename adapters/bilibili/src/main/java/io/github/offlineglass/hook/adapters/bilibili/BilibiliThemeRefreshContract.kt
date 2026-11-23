@@ -14,7 +14,6 @@ internal object BilibiliThemeRefreshContract {
     const val GARB_MANAGER = "com.bilibili.lib.ui.garb.GarbManager"
     const val SWIPE_REFRESH_LAYOUT = "tv.danmaku.bili.widget.swiperefresh.SwipeRefreshLayout"
     const val EQUIP_RECEIVER = "tv.danmaku.bili.widget.swiperefresh.SwipeRefreshLayout\$a"
-    const val GARB_BROADCAST = "tv.danmaku.bili.ui.garb.r"
     const val LOAD_EQUIP_ACTION_SUFFIX = ".garb.LOAD_EQUIP_CHANGE"
 
     /** Module-internal signal: the theme page and the hooks may live in different class loaders. */

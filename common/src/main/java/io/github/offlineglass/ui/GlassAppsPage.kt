@@ -61,24 +61,39 @@ private fun GlassAppDetail(target: TargetSpec, settings: ManagerSettings, paddin
     val labels = entryLabels(target.key, settings)
     val visibleCount = labels.indices.count { config.hiddenMask and (1 shl it) == 0 }
     ManagerGlassList(padding) {
-        if (target.supportsPageHookSwitches) item("page-hooks") { ManagerGlassSection(title = "页面 Hook",
-            footer = if (target.supportsPlaybackHookSwitch) "关闭后恢复对应页面的原生样式；不影响底栏和视频下方广告隐藏。"
+        if (target.supportsPageHookSwitches) item("page-hooks") { ManagerGlassSection(title = "页面适配",
+            footer = if (target.supportsPlaybackHookSwitch) "关闭后恢复对应页面的原生样式；不影响底栏导航和视频下方广告隐藏。"
                 else "关闭后恢复原生顶栏及顶部内容布局；底栏保持独立。") {
-            Ios27ListRow("顶栏 Hook", subtitle = if (target.supportsPlaybackHookSwitch) "首页、分区和动态页的顶栏效果"
+            Ios27ListRow("顶栏", subtitle = if (target.supportsHomeFollowingHookSwitches) "首页和关注页的顶栏效果总开关"
+                else if (target.supportsPlaybackHookSwitch) "首页、分区和动态页的顶栏效果"
                 else "首页及已适配页面的顶栏玻璃和顶部渐变模糊",
-                trailing = { ManagerGlassToggle("顶栏 Hook", config.pageHooks.topBar) { value ->
+                trailing = { ManagerGlassToggle("顶栏", config.pageHooks.topBar) { value ->
                     actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(topBar = value)))
                 } })
-            if (target.supportsPlaybackHookSwitch) Ios27ListRow("播放页 Hook", subtitle = "播放页标签、弹幕输入、评论输入及返回顶部效果",
-                trailing = { ManagerGlassToggle("播放页 Hook", config.pageHooks.playback) { value ->
+            if (target.supportsHomeFollowingHookSwitches) {
+                Ios27ListRow("首页", subtitle = "首页推荐、分区等页面的顶栏玻璃和渐进模糊",
+                    trailing = { ManagerGlassToggle("首页", config.pageHooks.homeTopBar, config.pageHooks.topBar) { value ->
+                        actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(homeTopBar = value)))
+                    } })
+                Ios27ListRow("关注页", subtitle = "关注页顶栏玻璃和渐进模糊",
+                    trailing = { ManagerGlassToggle("关注页", config.pageHooks.followingTopBar, config.pageHooks.topBar) { value ->
+                        actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(followingTopBar = value)))
+                    } })
+            }
+            if (target.supportsPlaybackHookSwitch) Ios27ListRow("播放页", subtitle = "播放页标签、弹幕输入、评论输入及返回顶部效果",
+                trailing = { ManagerGlassToggle("播放页", config.pageHooks.playback) { value ->
                     actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(playback = value)))
                 } })
-            if (target.supportsSearchHookSwitch) Ios27ListRow("搜索页 Hook", subtitle = "搜索页顶栏胶囊、分类筛选及渐进模糊效果",
-                trailing = { ManagerGlassToggle("搜索页 Hook", config.pageHooks.search) { value ->
+            if (target.supportsListenPlayerHookSwitch) Ios27ListRow("播放器", subtitle = "将「听视频」接入底栏，关闭后恢复原生浮窗",
+                trailing = { ManagerGlassToggle("播放器", config.pageHooks.listenPlayer) { value ->
+                    actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(listenPlayer = value)))
+                } })
+            if (target.supportsSearchHookSwitch) Ios27ListRow("搜索页", subtitle = "搜索页顶栏胶囊、分类筛选及渐进模糊效果",
+                trailing = { ManagerGlassToggle("搜索页", config.pageHooks.search) { value ->
                     actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(search = value)))
                 } })
-            if (target.supportsFavoritesHookSwitch) Ios27ListRow("收藏夹页 Hook", subtitle = "收藏夹页双行胶囊顶栏、渐进模糊及列表延伸效果",
-                trailing = { ManagerGlassToggle("收藏夹页 Hook", config.pageHooks.favorites) { value ->
+            if (target.supportsFavoritesHookSwitch) Ios27ListRow("收藏夹页", subtitle = "收藏夹页双行胶囊顶栏、渐进模糊及列表延伸效果",
+                trailing = { ManagerGlassToggle("收藏夹页", config.pageHooks.favorites) { value ->
                     actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(favorites = value)))
                 } })
         } }

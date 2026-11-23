@@ -14,4 +14,6 @@ internal val targetSpec: TargetSpec = TargetSpec("bilibili", "tv.danmaku.bili", 
             preferredSlots = 5..5, supportsPostButton = true, defaultAccentColor = -298343,
             supportsPageHookSwitches = true,
             supportsSearchHookSwitch = true,
-            supportsFavoritesHookSwitch = true)
+            supportsFavoritesHookSwitch = true,
+            supportsHomeFollowingHookSwitches = true,
+            supportsListenPlayerHookSwitch = true)

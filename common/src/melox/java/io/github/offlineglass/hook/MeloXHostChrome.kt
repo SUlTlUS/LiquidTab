@@ -69,6 +69,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
     private var accent by mutableIntStateOf(0)
     private var showAction by mutableStateOf(false)
     private var hasMedia by mutableStateOf(false)
+    private var minimized by mutableStateOf(false)
     private var showLabels by mutableStateOf(true)
     private var generation by mutableIntStateOf(0)
     private var disposed = false
@@ -114,6 +115,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
                     selectedTab = selected, onTabSelected = ::select, backdrop = backdrop,
                     modifier = Modifier.fillMaxWidth(), tabs = tabs, labels = labels, icons = icons,
                     showSearch = showAction, hasMedia = hasMedia,
+                    minimized = minimized,
                     frostedGlass = frosted, automaticTone = false, fontFamily = FontFamily.Default,
                     barStyle = barStyle,
                     accentColor = Color(accent), showLabels = showLabels,
@@ -137,6 +139,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
             host.isShown && host.alpha > 0f && overlay.visibility == View.VISIBLE && overlay.alpha > 0f
         if (renderingVisible == visible) return
         renderingVisible = visible
+        host.appNavigationState?.onMeloXChromeVisibilityChanged(visible)
         // This custom recomposer does not inherit the window recomposer's
         // lifecycle-aware frame clock. Stop animation frames when hidden.
         if (visible) recomposer.resumeCompositionFrameClock()
@@ -144,10 +147,13 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
         owner.registry.currentState = if (visible) Lifecycle.State.RESUMED else Lifecycle.State.CREATED
     }
 
-    fun sync(allowed: Boolean = panelAllowed) {
-        if (disposed) return
+    fun setPanelAllowed(allowed: Boolean) {
         panelAllowed = allowed
-        if (!allowed) {
+    }
+
+    fun sync() {
+        if (disposed) return
+        if (!panelAllowed) {
             overlay.visibility = View.INVISIBLE
             updateVisibility()
             return
@@ -187,6 +193,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
             ?: selected.takeIf { it in tabs } ?: tabs.firstOrNull() ?: AppTab.Home
         showAction = slots.detached != null
         hasMedia = parameters.showMiniPlayer && adapter?.hasMeloXMedia(host) == true
+        minimized = hasMedia && host.appNavigationState?.meloXMinimized == true
         dark = host.isDarkGlass()
         frosted = !config.liquidGlassEnabled
         barStyle = config.bottomBarStyle
@@ -194,7 +201,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
             adapter?.accentColor, host.appNavigationState?.meloXAccentColor(resolved)
                 ?: nativeLabelColor(host.navigationSlotForAdapter(resolved)),
             spec?.defaultAccentColor ?: config.customAccentColor)
-        overlay.visibility = if (allowed && tabs.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+        overlay.visibility = if (tabs.isNotEmpty()) View.VISIBLE else View.INVISIBLE
         overlay.alpha = host.appNavigationState?.hostChromeAlpha(host, resolved) ?: 1f
         updateVisibility()
     }
@@ -202,6 +209,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
     fun refreshBackdrop() { if (!disposed && renderingVisible == true) generation++ }
 
     private fun select(tab: AppTab) {
+        if (host.appNavigationState?.expandMeloXIfMinimized() == true) return
         val index = nativeIndices[tab] ?: return
         host.selectMeloXNavigation(index)
         host.postInvalidateOnAnimation()
@@ -210,6 +218,7 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
     fun dispose() {
         if (disposed) return
         disposed = true
+        if (renderingVisible == true) host.appNavigationState?.onMeloXChromeVisibilityChanged(false)
         owner.registry.currentState = Lifecycle.State.DESTROYED
         overlay.disposeComposition()
         recomposer.cancel()

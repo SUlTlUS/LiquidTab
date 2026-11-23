@@ -14,7 +14,8 @@ class BilibiliSkinTransferTest {
             cover = byteArrayOf(1, 2, 3), images = mapOf("head_bg" to byteArrayOf(4, 5),
                 "tail_bg" to byteArrayOf(6, 7)),
             extras = mapOf(BilibiliThemeExtras.PLAY_ICON to byteArrayOf(8, 9)), mineLoop = true,
-            effectPreview = byteArrayOf(10, 11, 12))
+            effectPreview = byteArrayOf(10, 11, 12),
+            colors = mapOf("tail_color" to "#ffffff", "color_mode" to "light"))
         val stream = ByteArrayOutputStream()
         BilibiliSkinTransfer.write(stream, skin)
         val decoded = BilibiliSkinTransfer.read(ByteArrayInputStream(stream.toByteArray()))
@@ -22,6 +23,7 @@ class BilibiliSkinTransferTest {
         assertEquals(skin.name, decoded.name)
         assertEquals(skin.coverUrl, decoded.coverUrl)
         assertEquals(skin.mineLoop, decoded.mineLoop)
+        assertEquals(skin.colors, decoded.colors)
         assertArrayEquals(skin.cover, decoded.cover)
         assertArrayEquals(skin.effectPreview, decoded.effectPreview)
         skin.images.forEach { (key, value) -> assertArrayEquals(value, decoded.images[key]) }

@@ -1,6 +1,8 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.AtomicFile
 import java.io.File
 
 /**
@@ -20,6 +22,17 @@ internal object BilibiliSkinExtrasStore {
     private const val MINE_FALLBACK = "liquidtab-bilibili-mine-static"
     private const val META = "mine_loop"
     private const val MAX_ASSET_BYTES = 16 * 1024 * 1024
+    private val extensions = listOf("png", "webp", "jpg", "gif", "mp4", "zip", "bin")
+    private val nativeNames = mapOf(
+        BilibiliThemeExtras.MINE_BG to "head_myself_bg",
+        BilibiliThemeExtras.MINE_SQUARED to "head_myself_squared_bg",
+        BilibiliThemeExtras.MINE_VIDEO to "head_myself_mp4_bg",
+        BilibiliThemeExtras.PLAY_LEFT to "drag_left",
+        BilibiliThemeExtras.PLAY_MIDDLE to "middle",
+        BilibiliThemeExtras.PLAY_RIGHT to "drag_right",
+        BilibiliThemeExtras.PLAY_PREVIEW to "static_icon_image",
+        BilibiliThemeExtras.PLAY_DRAG_ICON to "drag_icon",
+    )
 
     private fun folder(context: Context, key: String): File {
         require(BilibiliSkinIndex.validKey(key)) { "无效的皮肤记录" }
@@ -32,24 +45,50 @@ internal object BilibiliSkinExtrasStore {
         // A failed re-download must not wipe the extras this skin already has.
         if (assets.isEmpty()) return
         val dir = folder(context, key).apply { mkdirs() }
-        dir.listFiles()?.forEach { if (it.isFile) it.delete() }
+        val keep = mutableSetOf(META)
         assets.forEach { (asset, bytes) ->
             if (bytes.isEmpty()) return@forEach
-            File(dir, asset).writeBytes(bytes)
+            val name = if (asset in BilibiliThemeExtras.ANIMATED_TAB_ICONS) asset
+            else "${nativeNames[asset] ?: asset}.${extension(asset, bytes)}"
+            val file = AtomicFile(File(dir, name))
+            val output = file.startWrite()
+            try {
+                output.write(bytes)
+                file.finishWrite(output)
+                keep += name
+            } catch (failure: Throwable) {
+                file.failWrite(output)
+                throw failure
+            }
         }
         File(dir, META).writeText(if (loop) "loop" else "once", Charsets.UTF_8)
+        dir.listFiles()?.forEach { if (it.isFile && it.name !in keep) it.delete() }
+    }
+
+    private fun extension(asset: String, bytes: ByteArray): String {
+        if (asset == BilibiliThemeExtras.MINE_VIDEO) return "mp4"
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        return BilibiliNativeSkinCache.imageExtension(options.outMimeType)
+            ?: if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()) "zip" else "bin"
+    }
+
+    private fun assetFile(context: Context, key: String, asset: String): File? {
+        if (asset !in BilibiliThemeExtras.ASSETS) return null
+        val dir = folder(context, key)
+        val stem = nativeNames[asset] ?: asset
+        return extensions.asSequence().map { File(dir, "$stem.$it") }
+            .plus(File(dir, asset)).firstOrNull { it.isFile && it.length() > 0L }
     }
 
     fun uri(context: Context, key: String, asset: String): String? {
-        if (asset !in BilibiliThemeExtras.ASSETS) return null
-        val file = File(folder(context, key), asset)
-        return "file://${file.absolutePath}".takeIf { file.isFile && file.length() > 0L }
+        val file = assetFile(context, key, asset) ?: return null
+        return "file://${file.absolutePath}"
     }
 
     fun bytes(context: Context, key: String, asset: String): ByteArray? {
-        if (asset !in BilibiliThemeExtras.ASSETS) return null
-        val file = File(folder(context, key), asset)
-        if (!file.isFile || file.length() !in 1..MAX_ASSET_BYTES.toLong()) return null
+        val file = assetFile(context, key, asset) ?: return null
+        if (file.length() > MAX_ASSET_BYTES.toLong()) return null
         return runCatching { file.readBytes() }.getOrNull()
     }
 
@@ -114,9 +153,4 @@ internal object BilibiliSkinExtrasStore {
         }.getOrNull()
     }
 
-    /** No cached state to drop; kept so call sites stay unchanged. */
-    fun invalidate(key: String) = Unit
-
-    /** No cached state to drop; kept so call sites stay unchanged. */
-    fun invalidateCurrent() = Unit
 }

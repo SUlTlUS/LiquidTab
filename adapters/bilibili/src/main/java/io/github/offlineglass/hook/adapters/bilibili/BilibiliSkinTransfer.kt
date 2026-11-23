@@ -31,6 +31,7 @@ internal object BilibiliSkinTransfer {
         val extras: Map<String, ByteArray>,
         val mineLoop: Boolean,
         val effectPreview: ByteArray? = null,
+        val colors: Map<String, String> = emptyMap(),
     )
 
     fun export(context: Context, key: String, output: OutputStream) {
@@ -44,7 +45,7 @@ internal object BilibiliSkinTransfer {
             asset to bytes
         }.toMap()
         write(output, Package(entry.group, stored.name, entry.cover, stored.cover,
-            stored.images, extras, BilibiliSkinExtrasStore.loop(context, key), stored.effectPreview))
+            stored.images, extras, BilibiliSkinExtrasStore.loop(context, key), stored.effectPreview, stored.colors))
     }
 
     /** Structured writer is kept separate from Android storage for round-trip tests. */
@@ -56,6 +57,9 @@ internal object BilibiliSkinTransfer {
                 setProperty("name", skin.name)
                 setProperty("coverUrl", skin.coverUrl)
                 setProperty("mineLoop", skin.mineLoop.toString())
+                BilibiliGarbColors.read { skin.colors[it] }.forEach { (key, value) ->
+                    setProperty("garb.$key", value)
+                }
             }
             val manifest = ByteArrayOutputStream().also { metadata.store(it, "LiquidTab skin") }.toByteArray()
             fun entry(name: String, bytes: ByteArray) {
@@ -133,7 +137,8 @@ internal object BilibiliSkinTransfer {
         }
         require(images.isNotEmpty()) { "皮肤包没有可用素材" }
         return Package(group, name, url, cover, images, extras,
-            meta.getProperty("mineLoop") == "true", effectPreview)
+            meta.getProperty("mineLoop") == "true", effectPreview,
+            BilibiliGarbColors.read { meta.getProperty("garb.$it") })
     }
 
     /** Complete validation happens before the local library or current-skin pointer changes. */
@@ -168,7 +173,7 @@ internal object BilibiliSkinTransfer {
         }
         val key = BilibiliSkinLibrary.put(context, skin.group, name, skin.coverUrl,
             skin.cover?.let { BilibiliSkinLibrary.thumbnail(it) }, skin.images,
-            skin.effectPreview?.let { BilibiliSkinLibrary.thumbnail(it) })
+            skin.effectPreview?.let { BilibiliSkinLibrary.thumbnail(it) }, skin.colors)
         if (skin.extras.isNotEmpty()) BilibiliSkinExtrasStore.put(context, key, skin.extras, skin.mineLoop)
         return BilibiliSkinLibrary.entries(context).first { it.key == key }
     }

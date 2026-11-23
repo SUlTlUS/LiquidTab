@@ -42,6 +42,8 @@ data class TargetSpec(
     val supportsPlaybackHookSwitch: Boolean = supportsPageHookSwitches,
     val supportsSearchHookSwitch: Boolean = false,
     val supportsFavoritesHookSwitch: Boolean = false,
+    val supportsHomeFollowingHookSwitches: Boolean = false,
+    val supportsListenPlayerHookSwitch: Boolean = false,
 ) {
     fun covers(packageName: String): Boolean =
         packageName == this.packageName || packageName in aliasPackages

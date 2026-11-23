@@ -5,6 +5,9 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.drawable.Animatable
+import android.os.Build
 import android.os.Bundle
 import android.util.LruCache
 import android.view.ViewGroup
@@ -12,6 +15,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
+import java.nio.ByteBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -267,7 +272,6 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         detail.show()
         loadDetailCover(detail, Row("", theme.name, result.cover,
             theme.cover.takeIf { result.cover.isBlank() }, false, ""))
-        loadDetailEffectPreview(detail, theme.cover, result.cover)
         loadRemoteMaterials(detail, theme)
     }
 
@@ -288,16 +292,24 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
             if (current) "重新应用" else "应用皮肤", { applyLocal(entry) },
             { exportLocal(entry) }, { confirmRemove(entry) })
         val storedCover = withContext(Dispatchers.IO) {
-            stored.cover?.let(BilibiliSkinLibrary::decodeCover)
+            stored.cover?.let(BilibiliSkinLibrary::decodePoster)
         }
         detail.setCover(storedCover)
-        stored.effectPreview?.let(BilibiliSkinLibrary::decodeCover)?.let(detail::setEffectPreview)
+        val navigationPreview = withContext(Dispatchers.IO) {
+            buildNavigationPreview(stored.images)
+        }
+        detail.setNavigationPreview(navigationPreview)
+        val videoPaths = BilibiliSkinExtrasStore.uri(owner, entry.key, BilibiliThemeExtras.MINE_VIDEO)
+            ?.removePrefix("file://")
+            ?.let { mapOf(BilibiliThemeExtras.MINE_VIDEO to it) }
+            .orEmpty()
         val materials = withContext(Dispatchers.IO) {
             buildDetailMaterials(
                 imageBytes = stored.images,
                 extraBytes = extraBytes,
                 declaredImageKeys = stored.images.keys,
                 declaredExtraKeys = extraKeys,
+                videoPaths = videoPaths,
             )
         }
         detail.setMaterials(materials)
@@ -322,65 +334,121 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         }
 
     private fun loadDetailCover(detail: BilibiliThemeDetailPage, row: Row) {
-        val tag = coverTag(row)
         scope.launch {
             val bitmap = withContext(Dispatchers.IO) {
                 val original = listOfNotNull(row.cover, row.fallback)
                     .filter(String::isNotBlank)
                     .firstNotNullOfOrNull { address ->
                         runCatching {
-                            BilibiliSkinLibrary.decodeCover(BilibiliThemeCatalog.cover(address))
+                            BilibiliSkinLibrary.decodePoster(BilibiliThemeCatalog.originalCover(address))
                         }.getOrNull()
                     }
                 original ?: runCatching { coverBitmap(row) }.getOrNull()
             }
-            if (bitmap != null) {
-                covers.put(tag, bitmap)
-                if (detail.isShowing) detail.setCover(bitmap)
+            if (bitmap != null && detail.isShowing) {
+                detail.setCover(bitmap)
             }
-        }
-    }
-
-    private fun loadDetailEffectPreview(
-        detail: BilibiliThemeDetailPage,
-        previewUrl: String,
-        posterUrl: String,
-    ) {
-        if (previewUrl.isBlank() || posterUrl.isBlank()) return
-        val sameArtwork = runCatching {
-            BilibiliCoverUrls.plain(BilibiliCoverUrls.normalize(previewUrl)) ==
-                BilibiliCoverUrls.plain(BilibiliCoverUrls.normalize(posterUrl))
-        }.getOrDefault(previewUrl == posterUrl)
-        if (sameArtwork) return
-        scope.launch {
-            val bitmap = withContext(Dispatchers.IO) {
-                runCatching {
-                    BilibiliSkinLibrary.decodeCover(BilibiliThemeCatalog.cover(previewUrl))
-                }.getOrNull()
-            }
-            if (detail.isShowing) detail.setEffectPreview(bitmap)
         }
     }
 
     private fun loadRemoteMaterials(detail: BilibiliThemeDetailPage, theme: BilibiliThemeCatalog.Theme) {
         scope.launch {
             try {
-                val materials = withContext(Dispatchers.IO) {
-                    val images = BilibiliThemeCatalog.previewImages(theme)
-                    val extras = BilibiliThemeCatalog.downloadExtras(theme)
+                val images = withContext(Dispatchers.IO) {
+                    BilibiliThemeCatalog.previewImages(theme)
+                }
+                val navigationPreview = withContext(Dispatchers.IO) {
+                    buildNavigationPreview(images)
+                }
+                val preliminaryMaterials = withContext(Dispatchers.IO) {
+                    buildDetailMaterials(
+                        imageBytes = images,
+                        extraBytes = emptyMap(),
+                        declaredImageKeys = theme.images.keys,
+                        declaredExtraKeys = emptySet(),
+                        packageAvailable = false,
+                    )
+                }
+                if (detail.isShowing) {
+                    detail.setNavigationPreview(navigationPreview)
+                    detail.setMaterials(preliminaryMaterials)
+                }
+                val extras = withContext(Dispatchers.IO) {
+                    BilibiliThemeCatalog.downloadExtras(theme)
+                }
+                val videoPaths = withContext(Dispatchers.IO) {
+                    extras[BilibiliThemeExtras.MINE_VIDEO]
+                        ?.let { writeVideoPreviewFile(theme.name, it) }
+                        ?.let { mapOf(BilibiliThemeExtras.MINE_VIDEO to it) }
+                        .orEmpty()
+                }
+                val fullMaterials = withContext(Dispatchers.IO) {
                     buildDetailMaterials(
                         imageBytes = images,
                         extraBytes = extras,
                         declaredImageKeys = theme.images.keys,
                         declaredExtraKeys = theme.extras.keys,
                         packageAvailable = BilibiliThemeExtras.PACKAGE in theme.extras,
+                        videoPaths = videoPaths,
                     )
                 }
-                if (detail.isShowing) detail.setMaterials(materials)
+                if (detail.isShowing) detail.setMaterials(fullMaterials)
             } finally {
                 if (detail.isShowing) detail.finishPreviewLoading()
             }
         }
+    }
+
+    private fun buildNavigationPreview(imageBytes: Map<String, ByteArray>): BilibiliThemeSketchNavigationPreview {
+        fun decode(key: String): ImageBitmap? =
+            imageBytes[key]?.let(BilibiliSkinLibrary::decodeSkin)?.asImageBitmap()
+        return BilibiliThemeSketchNavigationPreview(
+            headerBackground = decode("head_bg") ?: decode("head_tab_bg"),
+            background = decode("tail_bg"),
+            slots = listOf(
+                BilibiliThemeSketchNavigationSlot(
+                    label = "首页",
+                    normalIcon = decode("tail_icon_main"),
+                    selectedIcon = decode("tail_icon_selected_main"),
+                ),
+                BilibiliThemeSketchNavigationSlot(
+                    label = "动态",
+                    normalIcon = decode("tail_icon_channel"),
+                    selectedIcon = decode("tail_icon_selected_channel"),
+                ),
+                BilibiliThemeSketchNavigationSlot(
+                    label = "",
+                    normalIcon = decode(BilibiliSkinIcons.PUBLISH) ?: decode(BilibiliSkinIcons.DYNAMIC),
+                    selectedIcon = decode(BilibiliSkinIcons.PUBLISH_SELECTED) ?: decode(BilibiliSkinIcons.DYNAMIC_SELECTED),
+                    isAction = true,
+                ),
+                BilibiliThemeSketchNavigationSlot(
+                    label = "会员购",
+                    normalIcon = decode("tail_icon_shop"),
+                    selectedIcon = decode("tail_icon_selected_shop"),
+                ),
+                BilibiliThemeSketchNavigationSlot(
+                    label = "我的",
+                    normalIcon = decode("tail_icon_myself"),
+                    selectedIcon = decode("tail_icon_selected_myself"),
+                ),
+            ),
+        )
+    }
+
+    private fun writeVideoPreviewFile(themeName: String, bytes: ByteArray): String? {
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            val dir = File(owner.cacheDir, "liquidtab-video-preview").apply { mkdirs() }
+            val safeKey = themeName.hashCode().toUInt().toString(16)
+            val target = File(dir, "$safeKey.mp4")
+            target.writeBytes(bytes)
+            val cached = dir.listFiles()?.filter(File::isFile)?.sortedBy { it.lastModified() }.orEmpty()
+            if (cached.size > 3) {
+                cached.dropLast(3).forEach { it.delete() }
+            }
+            target.absolutePath
+        }.getOrNull()
     }
 
     /** Convert every available image and binary component into a visible detail item. */
@@ -390,24 +458,35 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         declaredImageKeys: Set<String>,
         declaredExtraKeys: Set<String>,
         packageAvailable: Boolean = false,
-    ): List<BilibiliThemeSketchMaterial> = buildList {
-        val imageKeys = BilibiliLocalSkin.keys.filter {
-            it in declaredImageKeys || imageBytes.containsKey(it)
+        videoPaths: Map<String, String> = emptyMap(),
+    ): List<BilibiliThemeSketchMaterial> {
+        val items = buildList {
+            val imageKeys = BilibiliLocalSkin.keys.filter {
+                it in declaredImageKeys || imageBytes.containsKey(it)
+            }
+            imageKeys.forEach { key ->
+                add(createDetailMaterial(key, imageBytes[key], isExtra = false, videoPath = null))
+            }
+            val extraKeys = BilibiliThemeExtras.ASSETS.filter {
+                it != BilibiliThemeExtras.LOADING_FRAME &&
+                    (it in declaredExtraKeys || extraBytes.containsKey(it))
+            }
+            extraKeys.forEach { key ->
+                add(createDetailMaterial(key, extraBytes[key], isExtra = true, videoPath = videoPaths[key]))
+            }
+            if (packageAvailable) {
+                add(BilibiliThemeSketchMaterial(
+                    key = BilibiliThemeExtras.PACKAGE,
+                    title = "扩展素材包",
+                    description = "ZIP 素材包 · 内含视频、动画及图片组件",
+                    image = null,
+                    category = detailMaterialCategory(BilibiliThemeExtras.PACKAGE),
+                ))
+            }
         }
-        imageKeys.forEach { key ->
-            add(createDetailMaterial(key, imageBytes[key], isExtra = false))
-        }
-        val extraKeys = BilibiliThemeExtras.ASSETS.filter {
-            it in declaredExtraKeys || extraBytes.containsKey(it)
-        }
-        extraKeys.forEach { key ->
-            add(createDetailMaterial(key, extraBytes[key], isExtra = true))
-        }
-        if (packageAvailable) {
-            add(BilibiliThemeSketchMaterial(
-                BilibiliThemeExtras.PACKAGE, "扩展素材包",
-                "ZIP 素材包 · 内含视频、动画及图片组件", null,
-            ))
+        val order = listOf("顶部皮肤", "底部导航皮肤", "个人主页背景", "加载动画", "播放器装扮", "扩展素材包")
+        return items.sortedBy { item ->
+            order.indexOf(item.category).let { if (it >= 0) it else order.size }
         }
     }
 
@@ -415,8 +494,48 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         key: String,
         bytes: ByteArray?,
         isExtra: Boolean,
+        videoPath: String?,
     ): BilibiliThemeSketchMaterial {
-        val image = bytes?.let(BilibiliSkinLibrary::decodeCover)?.asImageBitmap()
+        val decodedImage = if (key == BilibiliThemeExtras.MINE_VIDEO) {
+            null
+        } else {
+            bytes?.let(BilibiliSkinLibrary::decodeSkin)?.asImageBitmap()
+        }
+        val videoMeta = if (key == BilibiliThemeExtras.MINE_VIDEO && videoPath != null) {
+            BilibiliHostVideoPreviewView.probe(videoPath)
+        } else {
+            null
+        }
+        val image = videoMeta?.firstFrame?.asImageBitmap() ?: decodedImage
+        val animatedAsset = key == BilibiliThemeExtras.LOADING
+        val sprite = if (animatedAsset && image != null) {
+            BilibiliThemeAnimation.detectSpriteStrip(image.width, image.height)
+        } else {
+            null
+        }
+        val decodedDrawable = if (animatedAsset && bytes != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+            }.getOrNull()
+        } else {
+            null
+        }
+        val animatedDrawable = decodedDrawable is Animatable
+        val widthPx = when {
+            videoMeta != null && videoMeta.widthPx > 0 -> videoMeta.widthPx
+            decodedDrawable is Animatable && decodedDrawable.intrinsicWidth > 0 -> decodedDrawable.intrinsicWidth
+            sprite != null -> sprite.frameWidthPx
+            image != null -> image.width
+            else -> 0
+        }
+        val heightPx = when {
+            videoMeta != null && videoMeta.heightPx > 0 -> videoMeta.heightPx
+            decodedDrawable is Animatable && decodedDrawable.intrinsicHeight > 0 -> decodedDrawable.intrinsicHeight
+            sprite != null -> sprite.frameHeightPx
+            image != null -> image.height
+            else -> 0
+        }
+        val dimensions = if (widthPx > 0 && heightPx > 0) "${widthPx}×${heightPx}" else null
         val size = bytes?.let {
             if (it.size >= 1024 * 1024) String.format("%.1f MB", it.size / (1024f * 1024f))
             else "${(it.size / 1024).coerceAtLeast(1)} KB"
@@ -424,6 +543,8 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         val type = when {
             bytes == null -> if (isExtra) "扩展素材加载失败" else "图片素材加载失败"
             key == BilibiliThemeExtras.MINE_VIDEO -> "视频素材 · MP4"
+            animatedDrawable -> "动图素材"
+            sprite != null -> "动画帧素材 · ${sprite.frameCount} 帧"
             image != null -> "图片素材"
             bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() ->
                 "动画/资源包 · ZIP"
@@ -432,9 +553,25 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         return BilibiliThemeSketchMaterial(
             key = key,
             title = detailMaterialTitle(key),
-            description = listOfNotNull(type, size).joinToString(" · "),
+            description = listOfNotNull(type, dimensions, size).joinToString(" · "),
             image = image,
+            category = detailMaterialCategory(key),
+            widthPx = widthPx,
+            heightPx = heightPx,
+            animatedBytes = bytes?.takeIf { animatedAsset },
+            videoPath = videoPath?.takeIf { key == BilibiliThemeExtras.MINE_VIDEO },
         )
+    }
+
+    private fun detailMaterialCategory(key: String): String = when {
+        key == "head_bg" || key == "head_tab_bg" -> "顶部皮肤"
+        key.startsWith("tail_") -> "底部导航皮肤"
+        key == BilibiliThemeExtras.MINE_VIDEO ||
+            key == BilibiliThemeExtras.MINE_BG ||
+            key == BilibiliThemeExtras.MINE_SQUARED -> "个人主页背景"
+        key == BilibiliThemeExtras.LOADING -> "加载动画"
+        key.startsWith("play_") || key == BilibiliThemeExtras.PLAY_ICON -> "播放器装扮"
+        else -> "扩展素材包"
     }
 
     private fun detailMaterialTitle(key: String): String = when (key) {
@@ -451,11 +588,12 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         "tail_icon_selected_shop" -> "会员购选中图标"
         "tail_icon_myself" -> "我的图标"
         "tail_icon_selected_myself" -> "我的选中图标"
+        BilibiliSkinIcons.PUBLISH -> "发布按钮图标"
+        BilibiliSkinIcons.PUBLISH_SELECTED -> "发布按钮选中图标"
         BilibiliThemeExtras.MINE_VIDEO -> "我的页背景视频"
         BilibiliThemeExtras.MINE_BG -> "我的页背景"
         BilibiliThemeExtras.MINE_SQUARED -> "我的页方形背景"
         BilibiliThemeExtras.LOADING -> "加载动画"
-        BilibiliThemeExtras.LOADING_FRAME -> "加载动画帧"
         BilibiliThemeExtras.PLAY_LEFT -> "播放页拖动左侧素材"
         BilibiliThemeExtras.PLAY_MIDDLE -> "播放页拖动中间素材"
         BilibiliThemeExtras.PLAY_RIGHT -> "播放页拖动右侧素材"
@@ -468,7 +606,8 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
 
     private fun applySkin(result: BilibiliThemeCatalog.Result, theme: BilibiliThemeCatalog.Theme) =
         run("正在下载 ${theme.name}…") {
-            val images = withContext(Dispatchers.IO) { BilibiliThemeCatalog.download(theme) }
+            val downloaded = withContext(Dispatchers.IO) { BilibiliThemeCatalog.download(theme) }
+            val images = downloaded.images
             val coverBytes = withContext(Dispatchers.IO) {
                 result.cover.takeIf { it.isNotBlank() }?.let { cachedOrDownload(it) }
                     ?.takeIf { it.size <= BilibiliSkinLibrary.MAX_COVER_BYTES }
@@ -478,14 +617,15 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
                     ?.let { cachedOrDownload(it) }
                     ?.takeIf { it.size <= BilibiliSkinLibrary.MAX_COVER_BYTES }
             }
-            val extras = withContext(Dispatchers.IO) { BilibiliThemeCatalog.downloadExtras(theme) }
+            val extras = downloaded.extras
             val skin = withContext(NonCancellable) {
                 withContext(Dispatchers.IO) {
                     val key = BilibiliSkinLibrary.put(owner, result.name, theme.name,
-                        result.cover, coverBytes, images, effectPreviewBytes)
+                        result.cover, coverBytes, images, effectPreviewBytes, theme.colors)
                     BilibiliSkinExtrasStore.put(owner, key, extras, theme.mineLoop)
+                    val artwork = BilibiliLocalSkin.save(owner, theme.name, images)
                     BilibiliSkinLibrary.setCurrent(owner, key)
-                    BilibiliLocalSkin.save(owner, theme.name, images)
+                    artwork
                 }.also { BilibiliLocalSkin.publish(it) }
             }
             statusText = "已应用 ${skin.name}" +
@@ -499,9 +639,9 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         val stored = withContext(Dispatchers.IO) { BilibiliSkinLibrary.load(owner, entry.key) }
         withContext(NonCancellable) {
             val skin = withContext(Dispatchers.IO) {
-                BilibiliSkinExtrasStore.invalidate(entry.key)
-                BilibiliSkinLibrary.setCurrent(owner, entry.key)
-                BilibiliLocalSkin.save(owner, stored.name, stored.images)
+                BilibiliLocalSkin.save(owner, stored.name, stored.images).also {
+                    BilibiliSkinLibrary.setCurrent(owner, entry.key)
+                }
             }
             BilibiliLocalSkin.publish(skin)
         }

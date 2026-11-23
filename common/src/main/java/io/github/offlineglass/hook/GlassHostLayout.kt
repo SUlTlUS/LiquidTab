@@ -560,14 +560,15 @@ class GlassHostLayout(
         // The visible row and the shorter refraction row use the same artwork size.
         val contentHeight = minOf(targetHeight, 40f * density)
         val scale = minOf(targetWidth / slot.width, contentHeight / slot.height)
+        val offsetX = (targetWidth - slot.width * scale) / 2f
+        val offsetY = (targetHeight - slot.height * scale) / 2f
+        val snapshot = navigationSnapshot?.takeUnless(Bitmap::isRecycled)
         val save = canvas.save()
         try {
             canvas.clipRect(0f, 0f, targetWidth, targetHeight)
-            canvas.translate((targetWidth - slot.width * scale) / 2f,
-                (targetHeight - slot.height * scale) / 2f)
+            canvas.translate(offsetX, offsetY)
             canvas.scale(scale, scale)
             canvas.clipRect(0, 0, slot.width, slot.height)
-            val snapshot = navigationSnapshot?.takeUnless(Bitmap::isRecycled)
             if (snapshot != null && source.width > 0 && source.height > 0) {
                 val sourceOrigin = IntArray(2).also(source::getLocationInWindow)
                 val slotOrigin = IntArray(2).also(slot::getLocationInWindow)
@@ -581,6 +582,20 @@ class GlassHostLayout(
                 slot.draw(canvas)
             }
         } finally { canvas.restoreToCount(save) }
+        if (snapshot != null && source.width > 0 && source.height > 0) {
+            appNavigationState?.drawMeloXNativeSlotForeground(
+                canvas = canvas,
+                source = source,
+                slot = slot,
+                index = index,
+                selected = index == selectedIndex,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                slotOffsetX = offsetX,
+                slotOffsetY = offsetY,
+                slotScale = scale,
+            )
+        }
     }
 
     internal fun drawMeloXBackdrop(canvas: Canvas) {
@@ -2931,8 +2946,7 @@ internal fun syncOpticalVisibilityCompanions() {
         updateDetectedContentTheme()
 
         meloXChrome?.let {
-            it.sync(appWantsHostPanel)
-            it.refreshBackdrop()
+            it.setPanelAllowed(appWantsHostPanel)
             return
         }
 
@@ -3500,8 +3514,9 @@ internal fun syncOpticalVisibilityCompanions() {
 
         }
 
-        if (meloXChrome != null) {
-            meloXChrome?.sync()
+        meloXChrome?.let {
+            it.sync()
+            it.refreshBackdrop()
             super.dispatchDraw(canvas)
             return
         }

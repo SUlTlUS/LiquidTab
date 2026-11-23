@@ -1,10 +1,20 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
+import android.graphics.ImageDecoder
+import android.graphics.drawable.Animatable
+import android.os.Build
+import android.widget.ImageView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -13,17 +23,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -34,33 +48,61 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.LayerBackdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.layerBackdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.rememberLayerBackdrop
@@ -68,11 +110,19 @@ import com.zeaze.tianyinwallpaper.backdrop.backdrops.rememberCanvasBackdrop
 import dev.liquidglass.GlassBackdropProvider
 import dev.liquidglass.GlassButton
 import dev.liquidglass.GlassButtonGroup
+import dev.liquidglass.GlassEffects
 import dev.liquidglass.GlassStandard
+import dev.liquidglass.GlassTab
+import dev.liquidglass.GlassTabBar
+import dev.liquidglass.GlassTabBarDefaults
 import dev.liquidglass.GlassTheme
 import com.zeaze.tianyinwallpaper.catalog.components.LiquidSlider
 import dev.liquidglass.ios27.Ios27PageTheme
 import dev.liquidglass.ios27.LocalIos27PageColors
+import io.github.offlineglass.config.BottomBarStyle
+import io.github.offlineglass.rendering.bottomBarGlassStandard
+import java.nio.ByteBuffer
+import kotlinx.coroutines.delay
 
 /** The Sketch sample uses a recorded page and separate liquid-glass chrome. */
 internal data class BilibiliThemeSketchState(
@@ -92,6 +142,61 @@ internal data class BilibiliThemeSketchMaterial(
     val title: String,
     val description: String,
     val image: ImageBitmap?,
+    val category: String = "其他素材",
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val animatedBytes: ByteArray? = null,
+    val videoPath: String? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BilibiliThemeSketchMaterial) return false
+        return key == other.key &&
+            title == other.title &&
+            description == other.description &&
+            image == other.image &&
+            category == other.category &&
+            widthPx == other.widthPx &&
+            heightPx == other.heightPx &&
+            (animatedBytes contentEquals other.animatedBytes) &&
+            videoPath == other.videoPath
+    }
+
+    override fun hashCode(): Int {
+        var result = key.hashCode()
+        result = 31 * result + title.hashCode()
+        result = 31 * result + description.hashCode()
+        result = 31 * result + (image?.hashCode() ?: 0)
+        result = 31 * result + category.hashCode()
+        result = 31 * result + widthPx
+        result = 31 * result + heightPx
+        result = 31 * result + (animatedBytes?.contentHashCode() ?: 0)
+        result = 31 * result + (videoPath?.hashCode() ?: 0)
+        return result
+    }
+}
+
+private sealed interface BilibiliDetailZoomTarget {
+    data class Poster(val title: String, val subtitle: String, val image: ImageBitmap) : BilibiliDetailZoomTarget
+    data class Material(val material: BilibiliThemeSketchMaterial) : BilibiliDetailZoomTarget
+}
+
+internal val DEFAULT_EXPANDED_MATERIAL_CATEGORIES = setOf("加载动画", "个人主页背景")
+
+internal fun isMaterialCategoryExpandedByDefault(category: String): Boolean =
+    category in DEFAULT_EXPANDED_MATERIAL_CATEGORIES
+
+internal data class BilibiliThemeSketchNavigationSlot(
+    val label: String,
+    val normalIcon: ImageBitmap?,
+    val selectedIcon: ImageBitmap?,
+    val isAction: Boolean = false,
+)
+
+internal data class BilibiliThemeSketchNavigationPreview(
+    val headerBackground: ImageBitmap? = null,
+    val background: ImageBitmap?,
+    val slots: List<BilibiliThemeSketchNavigationSlot>,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -383,9 +488,15 @@ internal fun BilibiliThemeSketchDetailScreen(
     group: String,
     detail: List<String>,
     poster: ImageBitmap?,
-    effectPreview: ImageBitmap?,
     materials: List<BilibiliThemeSketchMaterial>,
     previewLoading: Boolean,
+    navigationPreview: BilibiliThemeSketchNavigationPreview?,
+    hostClassLoader: ClassLoader,
+    hostStatusTopPx: Int,
+    barStyle: BottomBarStyle,
+    frosted: Boolean,
+    accentColor: Color,
+    iconScale: Float,
     actionText: String,
     onClose: () -> Unit,
     onApply: () -> Unit,
@@ -396,14 +507,36 @@ internal fun BilibiliThemeSketchDetailScreen(
         val colors = LocalIos27PageColors.current
         val page = colors.page
         val backdrop = rememberLayerBackdrop { drawRect(page); drawContent() }
+        val density = LocalDensity.current
+        val fallbackStatusTop = with(density) { hostStatusTopPx.toDp() }
+        val statusTop = maxOf(
+            WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            fallbackStatusTop,
+        )
+        val listState = rememberLazyListState()
+        val scrolledDown by remember {
+            derivedStateOf {
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            }
+        }
+        val headerSkinAlpha by animateFloatAsState(
+            targetValue = if (scrolledDown) 96f / 255f else 1f,
+            animationSpec = tween(durationMillis = 220),
+            label = "headerSkinAlpha",
+        )
+        var zoomTarget by remember { mutableStateOf<BilibiliDetailZoomTarget?>(null) }
+        var expandedCategories by remember { mutableStateOf(DEFAULT_EXPANDED_MATERIAL_CATEGORIES) }
+        val sections = remember(materials) {
+            materials.groupBy { it.category }.entries.toList()
+        }
         GlassBackdropProvider(backdrop) {
-            Box(Modifier.fillMaxSize().background(page)
-                .windowInsetsPadding(WindowInsets.statusBars)) {
+            Box(Modifier.fillMaxSize().background(page)) {
                 Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
                     LazyColumn(
                         Modifier.fillMaxSize(),
+                        state = listState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp,
-                            top = 82.dp, bottom = 36.dp),
+                            top = statusTop + 88.dp, bottom = 128.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -420,9 +553,39 @@ internal fun BilibiliThemeSketchDetailScreen(
                                 fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(10.dp))
                             if (poster != null) {
-                                // The cover is independent from skin assets and always
-                                // keeps its source aspect ratio (Fit, never Crop).
-                                BilibiliSketchPreviewImage(poster, dark, 300, 420)
+                                // Show natural pixel size (capped to container width) so small
+                                // thumbnails never upscale blurry and full posters stay crisp.
+                                val posterRatio = (poster.width.toFloat() /
+                                    poster.height.coerceAtLeast(1)).coerceAtLeast(0.1f)
+                                val maxActualWidthDp = with(density) { poster.width.toDp() }
+                                Box(
+                                    Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        Modifier.widthIn(max = maxActualWidthDp)
+                                            .fillMaxWidth()
+                                            .aspectRatio(posterRatio)
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(if (dark) Color(0xFF2C2C32) else Color(0xFFE5E5EA))
+                                            .clickable {
+                                                zoomTarget = BilibiliDetailZoomTarget.Poster(
+                                                    title = "封面",
+                                                    subtitle = "${poster.width}×${poster.height}",
+                                                    image = poster,
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            bitmap = poster,
+                                            contentDescription = null,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Fit,
+                                            filterQuality = FilterQuality.High,
+                                        )
+                                    }
+                                }
                             } else {
                                 Box(Modifier.fillMaxWidth().height(180.dp)
                                     .clip(RoundedCornerShape(24.dp))
@@ -434,15 +597,6 @@ internal fun BilibiliThemeSketchDetailScreen(
                                 }
                             }
                         }
-                        if (effectPreview != null) {
-                            item {
-                                Text("主题效果预览", modifier = Modifier.fillMaxWidth(),
-                                    color = colors.label, fontSize = 20.sp,
-                                    fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.height(10.dp))
-                                BilibiliSketchPreviewImage(effectPreview, dark, 340, 520)
-                            }
-                        }
                         item {
                             Row(Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -452,37 +606,92 @@ internal fun BilibiliThemeSketchDetailScreen(
                                 Text("${materials.size} 项", color = colors.secondaryLabel, fontSize = 13.sp)
                             }
                         }
-                        if (materials.isNotEmpty()) {
-                            itemsIndexed(materials.chunked(2)) { _, pair ->
-                                Row(Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.Top) {
-                                    pair.forEach { material ->
-                                        Column(Modifier.weight(1f)
-                                            .clip(RoundedCornerShape(18.dp))
+                        if (sections.isNotEmpty()) {
+                            sections.forEach { (categoryTitle, groupItems) ->
+                                val expanded = categoryTitle in expandedCategories
+                                item(key = "cat:$categoryTitle") {
+                                    val chevronRotation by animateFloatAsState(
+                                        targetValue = if (expanded) 90f else 0f,
+                                        animationSpec = tween(durationMillis = 180),
+                                        label = "catChevron:$categoryTitle",
+                                    )
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
                                             .background(if (dark) Color(0xFF1C1C1E) else Color.White)
-                                            .padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(material.title, color = colors.label,
-                                                fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                                maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            if (material.image != null) {
-                                                BilibiliSketchPreviewImage(material.image, dark, 150, 190)
-                                            } else {
-                                                Box(Modifier.fillMaxWidth().height(132.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (dark) Color(0xFF29292D) else Color(0xFFE8E8ED)),
-                                                    contentAlignment = Alignment.Center) {
-                                                    Text(material.description.substringBefore(" · "),
-                                                        color = colors.secondaryLabel, fontSize = 13.sp)
+                                            .clickable {
+                                                expandedCategories = if (expanded) {
+                                                    expandedCategories - categoryTitle
+                                                } else {
+                                                    expandedCategories + categoryTitle
                                                 }
                                             }
-                                            Text(material.description, color = colors.secondaryLabel,
-                                                fontSize = 12.sp, lineHeight = 16.sp,
-                                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            categoryTitle,
+                                            color = colors.label,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            "${groupItems.size} 项",
+                                            color = colors.secondaryLabel,
+                                            fontSize = 12.sp,
+                                        )
+                                        Icon(
+                                            Icons.Default.ChevronRight,
+                                            contentDescription = if (expanded) "收起" else "展开",
+                                            tint = colors.secondaryLabel,
+                                            modifier = Modifier.size(18.dp)
+                                                .graphicsLayer { rotationZ = chevronRotation },
+                                        )
+                                    }
+                                }
+                                if (expanded) {
+                                    val rows = partitionMaterialRows(groupItems)
+                                    itemsIndexed(
+                                        rows,
+                                        key = { _, rowItems -> "row:${rowItems.joinToString(",") { it.key }}" },
+                                    ) { _, rowItems ->
+                                        if (rowItems.size == 1 && rowItems.first().prefersFullWidth()) {
+                                            BilibiliDetailMaterialCard(
+                                                material = rowItems.first(),
+                                                dark = dark,
+                                                labelColor = colors.label,
+                                                secondaryLabel = colors.secondaryLabel,
+                                                hostClassLoader = hostClassLoader,
+                                                pauseVideo = zoomTarget != null,
+                                                scrollInProgress = listState.isScrollInProgress,
+                                                onClick = { zoomTarget = BilibiliDetailZoomTarget.Material(rowItems.first()) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        } else {
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                rowItems.forEach { material ->
+                                                    BilibiliDetailMaterialCard(
+                                                        material = material,
+                                                        dark = dark,
+                                                        labelColor = colors.label,
+                                                        secondaryLabel = colors.secondaryLabel,
+                                                        hostClassLoader = hostClassLoader,
+                                                        pauseVideo = zoomTarget != null,
+                                                        scrollInProgress = listState.isScrollInProgress,
+                                                        onClick = { zoomTarget = BilibiliDetailZoomTarget.Material(material) },
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
+                                                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                                            }
                                         }
                                     }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
                         } else if (previewLoading) {
@@ -519,11 +728,19 @@ internal fun BilibiliThemeSketchDetailScreen(
                             }
                         }
                     }
+                    navigationPreview?.headerBackground?.let { headerArtwork ->
+                        BilibiliDetailHeaderSkinPreview(
+                            artwork = headerArtwork,
+                            bandHeight = statusTop + 120.dp,
+                            alpha = headerSkinAlpha,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
                 }
                 // Action icons live in the top toolbar, rather than covering images
                 // at the bottom. The title and descriptions stay in scroll content.
                 Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = statusTop + 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassButton(onClick = onClose, backdrop = backdrop,
@@ -553,8 +770,633 @@ internal fun BilibiliThemeSketchDetailScreen(
                         }
                     }
                 }
+                BilibiliDetailNavigationPreviewBar(
+                    preview = navigationPreview,
+                    backdrop = backdrop,
+                    dark = dark,
+                    barStyle = barStyle,
+                    frosted = frosted,
+                    accentColor = accentColor,
+                    iconScale = iconScale,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
         }
+        zoomTarget?.let { target ->
+            BilibiliDetailZoomDialog(
+                target = target,
+                dark = dark,
+                hostClassLoader = hostClassLoader,
+                statusTop = statusTop,
+                onDismiss = { zoomTarget = null },
+            )
+        }
+    }
+}
+
+private fun BilibiliThemeSketchMaterial.prefersFullWidth(): Boolean =
+    key == BilibiliThemeExtras.MINE_VIDEO ||
+        key == BilibiliThemeExtras.PACKAGE ||
+        widthPx >= 480 ||
+        (widthPx > 0 && heightPx > 0 && widthPx >= heightPx * 2.5f)
+
+private fun partitionMaterialRows(
+    items: List<BilibiliThemeSketchMaterial>,
+): List<List<BilibiliThemeSketchMaterial>> = buildList {
+    val compactBuffer = mutableListOf<BilibiliThemeSketchMaterial>()
+    fun flushCompact() {
+        if (compactBuffer.isNotEmpty()) {
+            addAll(compactBuffer.chunked(2))
+            compactBuffer.clear()
+        }
+    }
+    items.forEach { item ->
+        if (item.prefersFullWidth()) {
+            flushCompact()
+            add(listOf(item))
+        } else {
+            compactBuffer += item
+        }
+    }
+    flushCompact()
+}
+
+@Composable
+private fun BilibiliDetailMaterialCard(
+    material: BilibiliThemeSketchMaterial,
+    dark: Boolean,
+    labelColor: Color,
+    secondaryLabel: Color,
+    hostClassLoader: ClassLoader,
+    pauseVideo: Boolean,
+    scrollInProgress: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (dark) Color(0xFF1C1C1E) else Color.White)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            material.title,
+            color = labelColor,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        BilibiliDetailMaterialPreview(
+            material = material,
+            dark = dark,
+            secondaryLabel = secondaryLabel,
+            hostClassLoader = hostClassLoader,
+            pauseVideo = pauseVideo,
+            scrollInProgress = scrollInProgress,
+        )
+        Text(
+            material.description,
+            color = secondaryLabel,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun BilibiliDetailMaterialPreview(
+    material: BilibiliThemeSketchMaterial,
+    dark: Boolean,
+    secondaryLabel: Color,
+    hostClassLoader: ClassLoader,
+    enlarged: Boolean = false,
+    pauseVideo: Boolean = false,
+    scrollInProgress: Boolean = false,
+) {
+    val density = LocalDensity.current
+    val previewSurface = if (dark) Color(0xFF2C2C32) else Color(0xFFE5E5EA)
+    val videoPath = material.videoPath
+    if (videoPath != null) {
+        val ratio = if (material.widthPx > 0 && material.heightPx > 0) {
+            (material.widthPx.toFloat() / material.heightPx).coerceIn(0.4f, 3f)
+        } else {
+            16f / 9f
+        }
+        val widthConstraint = if (!enlarged && material.widthPx > 0) {
+            Modifier.widthIn(max = with(density) { material.widthPx.toDp() })
+        } else {
+            Modifier
+        }
+        var frameReady by remember(videoPath, enlarged) { mutableStateOf(false) }
+        Box(
+            Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                widthConstraint
+                    .fillMaxWidth()
+                    .aspectRatio(ratio)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (material.image != null && !frameReady) {
+                    Image(
+                        bitmap = material.image,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.High,
+                    )
+                }
+                AndroidView(
+                    factory = { context ->
+                        BilibiliHostVideoPreviewView(context, hostClassLoader).apply {
+                            setStartDelayMs(if (enlarged) 0L else 150L)
+                            setOnFrameReadyListener { frameReady = true }
+                            setScrolling(scrollInProgress)
+                            setPaused(pauseVideo)
+                            setVideoPath(videoPath)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { view ->
+                        view.setStartDelayMs(if (enlarged) 0L else 150L)
+                        view.setOnFrameReadyListener { frameReady = true }
+                        view.setScrolling(scrollInProgress)
+                        view.setPaused(pauseVideo)
+                        view.setVideoPath(videoPath)
+                    },
+                    onRelease = { view ->
+                        view.setOnFrameReadyListener(null)
+                        view.releasePlayer()
+                    },
+                )
+                if (!frameReady && !enlarged) {
+                    Box(
+                        Modifier.size(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+        return
+    }
+    if (material.key == BilibiliThemeExtras.LOADING) {
+        if (BilibiliDetailAnimatedMaterial(material, dark, enlarged)) return
+    }
+    val image = material.image
+    if (image != null) {
+        val ratio = (image.width.toFloat() / image.height.coerceAtLeast(1)).coerceAtLeast(0.1f)
+        val actualWidthDp = with(density) { image.width.toDp() }
+        val sizeModifier = if (enlarged) {
+            Modifier.fillMaxWidth().aspectRatio(ratio)
+        } else {
+            Modifier.widthIn(max = actualWidthDp).fillMaxWidth().aspectRatio(ratio)
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .then(if (enlarged) Modifier else Modifier.heightIn(min = 56.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (enlarged) Color.Transparent else previewSurface.copy(alpha = 0.65f))
+                .padding(if (enlarged) 0.dp else 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = image,
+                contentDescription = null,
+                modifier = sizeModifier.clip(RoundedCornerShape(10.dp)),
+                contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.High,
+            )
+        }
+    } else {
+        Box(
+            Modifier.fillMaxWidth().height(92.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (dark) Color(0xFF29292D) else Color(0xFFE8E8ED)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                material.description.substringBefore(" · "),
+                color = secondaryLabel,
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BilibiliDetailAnimatedMaterial(
+    material: BilibiliThemeSketchMaterial,
+    dark: Boolean,
+    enlarged: Boolean = false,
+): Boolean {
+    val density = LocalDensity.current
+    val bytes = material.animatedBytes
+    val decodedDrawable = remember(bytes) {
+        if (bytes != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+    if (decodedDrawable is Animatable) {
+        val rawWidth = decodedDrawable.intrinsicWidth.takeIf { it > 0 } ?: 120
+        val rawHeight = decodedDrawable.intrinsicHeight.takeIf { it > 0 } ?: 120
+        val ratio = (rawWidth.toFloat() / rawHeight).coerceAtLeast(0.1f)
+        val actualWidthDp = with(density) { rawWidth.toDp() }
+        val boxModifier = if (enlarged) {
+            val (fitW, fitH) = BilibiliPosterGeometry.fit(rawWidth, rawHeight, 320, 460)
+            Modifier.size(fitW.dp, fitH.dp)
+        } else {
+            Modifier.widthIn(max = actualWidthDp).fillMaxWidth().aspectRatio(ratio)
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .then(if (enlarged) Modifier else Modifier.heightIn(min = 56.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    if (enlarged) Color.Transparent
+                    else (if (dark) Color(0xFF2C2C32) else Color(0xFFE5E5EA)).copy(alpha = 0.65f),
+                )
+                .padding(if (enlarged) 0.dp else 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                boxModifier.clip(RoundedCornerShape(12.dp)),
+            ) {
+                AndroidView(
+                    factory = { context ->
+                        ImageView(context).apply {
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setImageDrawable(decodedDrawable)
+                            decodedDrawable.start()
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { view ->
+                        if (view.drawable !== decodedDrawable) {
+                            view.setImageDrawable(decodedDrawable)
+                        }
+                        if (!decodedDrawable.isRunning) {
+                            decodedDrawable.start()
+                        }
+                    },
+                    onRelease = { view ->
+                        decodedDrawable.stop()
+                        view.setImageDrawable(null)
+                    },
+                )
+            }
+        }
+        return true
+    }
+    val image = material.image ?: return false
+    val strip = remember(image) {
+        BilibiliThemeAnimation.detectSpriteStrip(image.width, image.height)
+    } ?: return false
+    val ratio = (strip.frameWidthPx.toFloat() / strip.frameHeightPx.coerceAtLeast(1)).coerceAtLeast(0.1f)
+    val actualWidthDp = with(density) { strip.frameWidthPx.toDp() }
+    val canvasModifier = if (enlarged) {
+        val (fitW, fitH) = BilibiliPosterGeometry.fit(strip.frameWidthPx, strip.frameHeightPx, 320, 460)
+        Modifier.size(fitW.dp, fitH.dp)
+    } else {
+        Modifier.widthIn(max = actualWidthDp).fillMaxWidth().aspectRatio(ratio)
+    }
+    var frameIndex by remember(strip) { mutableIntStateOf(0) }
+    LaunchedEffect(strip) {
+        while (true) {
+            delay(85L)
+            frameIndex = (frameIndex + 1) % strip.frameCount
+        }
+    }
+    Box(
+        Modifier.fillMaxWidth()
+            .then(if (enlarged) Modifier else Modifier.heightIn(min = 56.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (enlarged) Color.Transparent
+                else (if (dark) Color(0xFF2C2C32) else Color(0xFFE5E5EA)).copy(alpha = 0.65f),
+            )
+            .padding(if (enlarged) 0.dp else 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            canvasModifier.clip(RoundedCornerShape(12.dp)),
+        ) {
+            val srcOffset = if (strip.horizontal) {
+                IntOffset(frameIndex * strip.frameWidthPx, 0)
+            } else {
+                IntOffset(0, frameIndex * strip.frameHeightPx)
+            }
+            drawImage(
+                image = image,
+                srcOffset = srcOffset,
+                srcSize = IntSize(strip.frameWidthPx, strip.frameHeightPx),
+                dstSize = IntSize(
+                    size.width.toInt().coerceAtLeast(1),
+                    size.height.toInt().coerceAtLeast(1),
+                ),
+                filterQuality = FilterQuality.High,
+            )
+        }
+    }
+    return true
+}
+
+@Composable
+private fun BilibiliDetailZoomDialog(
+    target: BilibiliDetailZoomTarget,
+    dark: Boolean,
+    hostClassLoader: ClassLoader,
+    statusTop: Dp,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        val (title, subtitle) = when (target) {
+            is BilibiliDetailZoomTarget.Poster -> target.title to target.subtitle
+            is BilibiliDetailZoomTarget.Material -> target.material.title to target.material.description
+        }
+        Box(
+            Modifier.fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .clickable(onClick = onDismiss),
+        ) {
+            Box(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = statusTop + 68.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when (target) {
+                    is BilibiliDetailZoomTarget.Poster -> {
+                        BilibiliZoomableImage(target.image, onTap = onDismiss)
+                    }
+                    is BilibiliDetailZoomTarget.Material -> {
+                        val material = target.material
+                        when {
+                            material.videoPath != null || material.key == BilibiliThemeExtras.LOADING -> {
+                                BilibiliDetailMaterialPreview(
+                                    material = material,
+                                    dark = dark,
+                                    secondaryLabel = Color.White.copy(alpha = 0.72f),
+                                    hostClassLoader = hostClassLoader,
+                                    enlarged = true,
+                                )
+                            }
+                            material.image != null -> {
+                                BilibiliZoomableImage(material.image, onTap = onDismiss)
+                            }
+                            else -> {
+                                Text(
+                                    material.description,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 15.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(start = 16.dp, end = 16.dp, top = statusTop + 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            subtitle,
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box(
+                    Modifier.size(40.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Close, "关闭放大预览", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BilibiliZoomableImage(
+    image: ImageBitmap,
+    onTap: () -> Unit,
+) {
+    var scale by remember(image) { mutableFloatStateOf(1f) }
+    var offset by remember(image) { mutableStateOf(Offset.Zero) }
+    val ratio = (image.width.toFloat() / image.height.coerceAtLeast(1)).coerceAtLeast(0.1f)
+    Image(
+        bitmap = image,
+        contentDescription = null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(ratio)
+            .pointerInput(image) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                    offset = if (nextScale > 1.01f) offset + pan else Offset.Zero
+                    scale = nextScale
+                }
+            }
+            .pointerInput(image) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.2f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    },
+                    onTap = { onTap() },
+                )
+            }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+        contentScale = ContentScale.Fit,
+        filterQuality = FilterQuality.High,
+    )
+}
+
+@Composable
+private fun BilibiliDetailHeaderSkinPreview(
+    artwork: ImageBitmap,
+    bandHeight: Dp,
+    alpha: Float,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier
+            .fillMaxWidth()
+            .height(bandHeight)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        val artworkHeight = size.width / artwork.width.coerceAtLeast(1) * artwork.height
+        val bottom = minOf(size.height, artworkHeight)
+        if (bottom <= 0f) return@Canvas
+        clipRect(0f, 0f, size.width, bottom) {
+            drawImage(
+                image = artwork,
+                dstSize = IntSize(
+                    size.width.toInt().coerceAtLeast(1),
+                    artworkHeight.toInt().coerceAtLeast(1),
+                ),
+                alpha = alpha,
+                filterQuality = FilterQuality.High,
+            )
+        }
+        val fadePx = 28.dp.toPx().coerceAtMost(bottom)
+        val fadeStart = ((bottom - fadePx) / size.height).coerceIn(0f, 1f)
+        val fadeEnd = (bottom / size.height).coerceIn(fadeStart, 1f)
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Black,
+                fadeStart to Color.Black,
+                fadeEnd to Color.Transparent,
+                1f to Color.Transparent,
+            ),
+            blendMode = BlendMode.DstIn,
+        )
+    }
+}
+
+@Composable
+private fun BilibiliDetailNavigationPreviewBar(
+    preview: BilibiliThemeSketchNavigationPreview?,
+    backdrop: LayerBackdrop,
+    dark: Boolean,
+    barStyle: BottomBarStyle,
+    frosted: Boolean,
+    accentColor: Color,
+    iconScale: Float,
+    modifier: Modifier = Modifier,
+) {
+    val slots = preview?.slots ?: remember {
+        listOf(
+            BilibiliThemeSketchNavigationSlot("首页", null, null),
+            BilibiliThemeSketchNavigationSlot("动态", null, null),
+            BilibiliThemeSketchNavigationSlot("", null, null, isAction = true),
+            BilibiliThemeSketchNavigationSlot("会员购", null, null),
+            BilibiliThemeSketchNavigationSlot("我的", null, null),
+        )
+    }
+    var selectedIndex by remember { mutableIntStateOf(0) }
+    val standard = bottomBarGlassStandard(barStyle)
+    val effectiveScale = iconScale.coerceIn(
+        BilibiliSkinPartsStore.MIN_ICON_SCALE,
+        BilibiliSkinPartsStore.MAX_ICON_SCALE,
+    )
+    GlassTheme(
+        standard = standard,
+        effects = GlassEffects(),
+        darkTheme = dark,
+        accentColor = accentColor,
+    ) {
+        GlassTabBar(
+            items = slots.mapIndexed { index, slot ->
+                GlassTab(slot.label) { iconModifier, color, selected ->
+                    val artwork = if (selected) {
+                        slot.selectedIcon ?: slot.normalIcon
+                    } else {
+                        slot.normalIcon ?: slot.selectedIcon
+                    }
+                    if (artwork != null) {
+                        val slotScale = if (slot.isAction) effectiveScale else effectiveScale.coerceAtMost(1.38f)
+                        Image(
+                            bitmap = artwork,
+                            contentDescription = null,
+                            modifier = iconModifier.graphicsLayer {
+                                scaleX = slotScale
+                                scaleY = slotScale
+                            },
+                            contentScale = ContentScale.Fit,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = when (index) {
+                                0 -> Icons.Default.Home
+                                1 -> Icons.Default.Explore
+                                2 -> Icons.Default.Add
+                                3 -> Icons.Default.ShoppingBag
+                                else -> Icons.Default.Person
+                            },
+                            contentDescription = null,
+                            modifier = iconModifier,
+                            tint = color,
+                        )
+                    }
+                }
+            },
+            selectedIndex = selectedIndex,
+            onSelectedIndexChange = { index ->
+                if (slots.getOrNull(index)?.isAction != true) {
+                    selectedIndex = index
+                }
+            },
+            modifier = modifier.fillMaxWidth(),
+            backdrop = backdrop,
+            standard = standard,
+            effects = GlassEffects(),
+            layout = GlassTabBarDefaults.layout(showSearchButton = false, avoidNavigationBar = true),
+            accentColor = accentColor,
+            frosted = frosted,
+            fontFamily = FontFamily.Default,
+            actionIndices = slots.mapIndexedNotNull { index, slot -> index.takeIf { slot.isAction } }.toSet(),
+            panelDecoration = preview?.background?.let { bg ->
+                {
+                    drawImage(
+                        image = bg,
+                        dstSize = IntSize(
+                            size.width.toInt().coerceAtLeast(1),
+                            size.height.toInt().coerceAtLeast(1),
+                        ),
+                        alpha = 96f / 255f,
+                        filterQuality = FilterQuality.High,
+                    )
+                }
+            },
+        )
     }
 }
 

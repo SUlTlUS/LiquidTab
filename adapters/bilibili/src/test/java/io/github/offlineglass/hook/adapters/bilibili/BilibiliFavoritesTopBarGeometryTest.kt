@@ -1,6 +1,7 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -62,6 +63,18 @@ class BilibiliFavoritesTopBarGeometryTest {
             BilibiliFavoritesTopBarGeometry.tabCapsuleBounds(
                 0, 0, 840, 156, 3f, contentLeftPx = 0, contentRightPx = 654,
             ),
+        )
+    }
+
+    @Test
+    fun iconForegroundFollowsLightAndDarkPalette() {
+        assertEquals(
+            BilibiliVisualPolicy.LIGHT_FOREGROUND,
+            BilibiliFavoritesTopBarGeometry.iconForegroundColor(dark = false),
+        )
+        assertEquals(
+            BilibiliVisualPolicy.DARK_FOREGROUND,
+            BilibiliFavoritesTopBarGeometry.iconForegroundColor(dark = true),
         )
     }
 }

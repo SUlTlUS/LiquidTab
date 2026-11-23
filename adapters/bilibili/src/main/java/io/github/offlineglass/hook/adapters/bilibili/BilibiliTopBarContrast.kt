@@ -130,32 +130,39 @@ internal object BilibiliTopBarContrast {
     }
 
     /**
-     * The home category strip paints its selected-tab underline as a thin
-     * horizontal bar with a dark neutral colour. Under the dark glass it is
-     * invisible. Text/icons already have a draw-time correction; geometry does
-     * not, so recolour only slim bars while an opted-in dark row is drawing.
+     * Tab strips paint their selected-tab underline with neutral native colors
+     * (dark bars on dark glass, or white skin bars on light glass). Draw-time
+     * text/icon rules cover glyphs, not bar geometry, so recolour only slim
+     * horizontal bars while an opted-in top row is drawing.
      * Large surfaces, dividers and coloured accents keep their native colour.
      */
     private fun installIndicatorContrast(owners: Set<Class<*>>) {
-        val saved = WeakHashMap<XC_MethodHook.MethodHookParam, Pair<Paint, Int>>()
+        data class IndicatorPaint(val paint: Paint, val color: Int, val filter: android.graphics.ColorFilter?)
+        val saved = WeakHashMap<XC_MethodHook.MethodHookParam, IndicatorPaint>()
         val bounds = RectF()
         val hook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val dark = scopes.get()?.lastOrNull() ?: return
-                if (!dark) return
                 val paint = param.args.lastOrNull() as? Paint ?: return
-                if (paint.shader != null || paint.colorFilter != null) return
+                if (paint.shader != null) return
+                val originalFilter = paint.colorFilter
+                val correctedFilter = originalFilter?.let { BilibiliTopBarIconContrast.correctedFilter(it, dark) }
+                if (originalFilter != null && correctedFilter == null) return
                 val native = paint.color
-                val corrected = BilibiliVisualPolicy.topBarText(native, dark)
-                if (corrected == native) return
+                val correctedColor = if (originalFilter == null) BilibiliVisualPolicy.topBarText(native, dark) else native
+                if (correctedFilter == null && correctedColor == native) return
                 val density = density() ?: Resources.getSystem().displayMetrics.density
-                val size = thinBar(param.method.name, param.args, density, paint, bounds) ?: return
-                saved[param] = paint to native
-                paint.color = corrected
+                thinBar(param.method.name, param.args, density, paint, bounds) ?: return
+                saved[param] = IndicatorPaint(paint, native, originalFilter)
+                if (correctedFilter != null) paint.colorFilter = correctedFilter
+                else paint.color = correctedColor
             }
 
             override fun afterHookedMethod(param: MethodHookParam) {
-                saved.remove(param)?.let { (paint, color) -> paint.color = color }
+                saved.remove(param)?.let {
+                    it.paint.color = it.color
+                    it.paint.colorFilter = it.filter
+                }
             }
         }
         owners.forEach { type ->
@@ -201,8 +208,7 @@ internal object BilibiliTopBarContrast {
         }
         val width = out.width()
         val height = out.height()
-        if (height <= 0f || height > 12f * density) return null
-        if (width < 6f * density || width > 200f * density) return null
+        if (!BilibiliVisualPolicy.isSlimHorizontalBar(width, height, density)) return null
         return width to height
     }
 

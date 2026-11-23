@@ -20,8 +20,8 @@ import java.util.zip.ZipOutputStream
 
 internal object BilibiliLocalSkin {
     const val MAX_IMAGE_BYTES = 2 * 1024 * 1024
-    val keys = setOf("head_bg", "head_tab_bg", "tail_bg") +
-        listOf("main", "channel", "dynamic", "shop", "myself").flatMap { listOf("tail_icon_$it", "tail_icon_selected_$it") }
+    val keys = setOf("head_bg", "head_tab_bg", "tail_bg", BilibiliSkinIcons.PUBLISH, BilibiliSkinIcons.PUBLISH_SELECTED) +
+        BilibiliSkinIcons.normalIcons + BilibiliSkinIcons.selectedIcons
 
     /**
      * Settings are cached for rendering and refreshed from the host's files on a
@@ -94,6 +94,9 @@ internal object BilibiliLocalSkin {
         fun icon(tab: String, selected: Boolean): Bitmap? =
             if (BilibiliLocalSkin.partEnabled(BilibiliSkinParts.NAVIGATION))
                 images[if (selected) "tail_icon_selected_$tab" else "tail_icon_$tab"] else null
+        fun publishIcon(): Bitmap? = if (BilibiliLocalSkin.partEnabled(BilibiliSkinParts.NAVIGATION)) {
+            images[BilibiliSkinIcons.PUBLISH] ?: images[BilibiliSkinIcons.DYNAMIC]
+        } else null
     }
 
     private val views = WeakHashMap<View, Unit>()
@@ -106,12 +109,16 @@ internal object BilibiliLocalSkin {
         views[view] = Unit
         if (requested) return
         requested = true
-        val current = revision
         val context = view.context.applicationContext ?: view.context
+        reload(context)
+    }
+
+    fun reload(context: Context) {
+        val current = ++revision
         refreshSettingsAsync(context)
         Thread({
             val result = read(context)
-            Handler(Looper.getMainLooper()).post { if (revision == current && result != null) publish(result) }
+            Handler(Looper.getMainLooper()).post { if (revision == current) publish(result) }
         }, "LiquidTab-BilibiliArtwork").start()
     }
 

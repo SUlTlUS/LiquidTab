@@ -50,6 +50,8 @@ internal object BilibiliTopBarIconContrast {
         else -> null
     }
 
+    internal fun correctedFilter(filter: ColorFilter, dark: Boolean): ColorFilter? = corrected(filter, dark)
+
     private fun corrected(filter: ColorFilter, dark: Boolean): ColorFilter? {
         val color = tintColor(filter) ?: return null
         val next = BilibiliVisualPolicy.topBarText(color, dark)

@@ -39,7 +39,8 @@ internal object BilibiliSkinParts {
         BilibiliThemeExtras.PLAY_ICON to PLAYER,
     )
 
-    fun partFor(asset: String): String? = ASSET_PARTS[asset]
+    fun partFor(asset: String): String? =
+        if (asset in BilibiliThemeExtras.ANIMATED_TAB_ICONS) NAVIGATION else ASSET_PARTS[asset]
 
     fun all(): Set<String> = ORDER.toSet()
 

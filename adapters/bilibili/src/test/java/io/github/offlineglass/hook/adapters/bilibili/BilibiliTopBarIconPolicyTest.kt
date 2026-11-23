@@ -51,4 +51,16 @@ class BilibiliTopBarIconPolicyTest {
         assertFalse(BilibiliVisualPolicy.isIconSize(0f, 96f, 3f))
         assertFalse(BilibiliVisualPolicy.isIconSize(96f, 96f, 0f))
     }
+
+    @Test fun slimHorizontalIndicatorBarGateAndLightDarkContrast() {
+        assertTrue(BilibiliVisualPolicy.isSlimHorizontalBar(60f, 9f, 3f))
+        assertFalse(BilibiliVisualPolicy.isSlimHorizontalBar(36f, 36f, 3f))
+        assertFalse(BilibiliVisualPolicy.isSlimHorizontalBar(240f, 132f, 3f))
+        assertFalse(BilibiliVisualPolicy.isSlimHorizontalBar(900f, 3f, 3f))
+
+        assertEquals(BilibiliVisualPolicy.LIGHT_FOREGROUND, BilibiliVisualPolicy.topBarText(-1, false))
+        assertEquals(BilibiliVisualPolicy.DARK_FOREGROUND, BilibiliVisualPolicy.topBarText(0xff2d2e32.toInt(), true))
+        assertEquals(0xfffb7299.toInt(), BilibiliVisualPolicy.topBarText(0xfffb7299.toInt(), false))
+        assertEquals(0xfffb7299.toInt(), BilibiliVisualPolicy.topBarText(0xfffb7299.toInt(), true))
+    }
 }

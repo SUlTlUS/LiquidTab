@@ -9,7 +9,6 @@ class BilibiliThemeRefreshContractTest {
         assertEquals("com.bilibili.lib.ui.garb.GarbManager", BilibiliThemeRefreshContract.GARB_MANAGER)
         assertEquals("tv.danmaku.bili.widget.swiperefresh.SwipeRefreshLayout",
             BilibiliThemeRefreshContract.SWIPE_REFRESH_LAYOUT)
-        assertEquals("tv.danmaku.bili.ui.garb.r", BilibiliThemeRefreshContract.GARB_BROADCAST)
         assertEquals("tv.danmaku.bili.garb.LOAD_EQUIP_CHANGE",
             BilibiliThemeRefreshContract.loadEquipAction("tv.danmaku.bili"))
     }

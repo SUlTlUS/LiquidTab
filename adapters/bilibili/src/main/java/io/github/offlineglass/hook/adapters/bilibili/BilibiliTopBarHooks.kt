@@ -506,10 +506,17 @@ internal object BilibiliTopBarHooks {
                 }
             }
             val following = root.findViewById<ViewGroup>(followingId)?.takeIf { it.isShown }
-            if (following != null && config.enabled && config.pageHooks.topBar) {
+            if (following != null) {
                 // Native tab selection has already removed its old home inset.
                 // Do not write the saved home bottom padding back over that.
                 restoreAppearance(restoreSourcePadding = false)
+                if (!config.enabled || !config.pageHooks.followingTopBarEnabled) {
+                    val previous = dynamic
+                    previous?.dispose()
+                    dynamic = null
+                    if (previous?.root !== following) BilibiliDynamicCompose.deactivate(following)
+                    return
+                }
                 if (dynamic?.root !== following) {
                     dynamic?.dispose()
                     dynamic = DynamicState(following)
@@ -519,7 +526,7 @@ internal object BilibiliTopBarHooks {
             }
             dynamic?.dispose()
             dynamic = null
-            if (!config.enabled || !config.pageHooks.topBar) {
+            if (!config.enabled || !config.pageHooks.homeTopBarEnabled) {
                 restoreAppearance()
                 return
             }
@@ -666,7 +673,9 @@ internal object BilibiliTopBarHooks {
             if (parentPosition[1] != 0) overlay.translationY -= parentPosition[1].toFloat()
             overlay.setBlurViewport(collapseOffset, extent)
             BilibiliLocalSkin.request(root)
-            overlay.skinArtwork = BilibiliLocalSkin.artwork?.header
+            overlay.skinArtwork = BilibiliLocalSkin.artwork?.header.takeUnless {
+                BilibiliNativeSkinHooks.usesFrameHeader(skin)
+            }
             overlay.skin = skin
             overlay.skinWindowOrigin = skinOrigin
             overlay.skinAlpha = skinAlpha
@@ -689,7 +698,7 @@ internal object BilibiliTopBarHooks {
                 feed.getLocationInWindow(feedPosition)
                 val coverage = (headerBottom - feedPosition[1]).coerceAtLeast(0)
                 feedPadding.getOrPut(feed) { FeedPadding(feed) }.apply(
-                    coverage, Triple(feed.width, feed.height, headerBottom - rootPosition[1]),
+                    coverage, Triple(feed.width, feed.height, headerBottom - rootPosition[1]), headerBottom,
                 )
             }
         }
@@ -959,7 +968,9 @@ internal object BilibiliTopBarHooks {
                 val extent = headerPosition[1] + bar.height + (24f * bar.resources.displayMetrics.density).roundToInt()
                 if (blur.layoutParams.height != extent) blur.layoutParams = blur.layoutParams.apply { height = extent }
                 blur.translationY = -parentY[1].toFloat()
-                blur.skinArtwork = BilibiliLocalSkin.artwork?.header
+                blur.skinArtwork = BilibiliLocalSkin.artwork?.header.takeUnless {
+                    BilibiliNativeSkinHooks.usesFollowingHeader() && ornaments.isNotEmpty()
+                }
                 blur.skin = ornaments.firstOrNull()?.view
                 blur.skinAlpha = skinAlpha
                 blur.applyTopBlurConfig(config.searchBlur, dark)
@@ -982,7 +993,7 @@ internal object BilibiliTopBarHooks {
             feeds.forEach {
                 it.getLocationInWindow(listPosition)
                 sharedPadding.getOrPut(it) { FeedPadding(it) }
-                    .apply((bottom - listPosition[1]).coerceAtLeast(0), Triple(it.width, it.height, bottom))
+                    .apply((bottom - listPosition[1]).coerceAtLeast(0), Triple(it.width, it.height, bottom), bottom)
             }
             return true
         }
@@ -1109,7 +1120,9 @@ internal object BilibiliTopBarHooks {
             blur.translationY = -blurPosition[1].toFloat()
             blur.applyTopBlurConfig(config.searchBlur, dark)
             blur.update(dark, backdrop)
-            blur.skinArtwork = BilibiliLocalSkin.artwork?.header
+            blur.skinArtwork = BilibiliLocalSkin.artwork?.header.takeUnless {
+                BilibiliNativeSkinHooks.usesFollowingHeader() && skin != null
+            }
             blur.skin = skin
             blur.skinAlpha = skinAlphaFor(backdrop?.let { paddingTargets(it, null) }.orEmpty())
             val sample = blur.sampleForGlass(config)
@@ -1233,7 +1246,7 @@ internal object BilibiliTopBarHooks {
             visible.forEach {
                 it.getLocationInWindow(position)
                 feeds.getOrPut(it) { FeedPadding(it) }
-                    .apply((end - position[1]).coerceAtLeast(0), Triple(it.width, it.height, end))
+                    .apply((end - position[1]).coerceAtLeast(0), Triple(it.width, it.height, end), end)
             }
         }
         fun updateBackdrop(config: GlassConfig, dark: Boolean, blur: BilibiliProgressiveBlur?, sample: RenderNode?) {
@@ -1274,13 +1287,15 @@ internal object BilibiliTopBarHooks {
         // Bounded in time and count so it never fights a real user scroll.
         private val bornAt = SystemClock.uptimeMillis()
         private var realigns = 0
-        fun apply(coverage: Int, viewport: Triple<Int, Int, Int>) {
+        fun apply(coverage: Int, viewport: Triple<Int, Int, Int>, headerBottom: Int) {
+            if (refreshIndicator == null && geometry != viewport) {
+                refreshIndicator = RefreshIndicatorOffset.findFor(view)
+            }
+            refreshIndicator?.apply(headerBottom)
             // Native pull-to-refresh/overscroll can translate the viewport;
             // do not counteract that gesture by changing its padding per frame.
             if (geometry == viewport && (compose || view.paddingTop == applied)) return
             geometry = viewport
-            if (refreshIndicator == null) refreshIndicator = RefreshIndicatorOffset.findFor(view)
-            refreshIndicator?.apply(view, coverage)
             val top = maxOf(originalTop, coverage)
             if (top == applied && (compose || view.paddingTop == top)) return
             applied = top
@@ -1357,35 +1372,64 @@ internal object BilibiliTopBarHooks {
     /** Move only the native spinner; offset setters reset an in-flight refresh. */
     private class RefreshIndicatorOffset(private val host: ViewGroup, private val indicator: View) {
         private val originalTranslation = indicator.translationY
-        private val feedPosition = IntArray(2)
+        private val originalClip = indicator.clipBounds
+        private val clip = Rect()
+        private var clipApplied = false
         private val hostPosition = IntArray(2)
 
-        fun apply(feed: View, coverage: Int) {
-            feed.getLocationInWindow(feedPosition)
+        fun apply(headerBottom: Int) {
+            if (indicator.visibility != View.VISIBLE) return
             host.getLocationInWindow(hostPosition)
-            val inset = (feedPosition[1] + coverage - hostPosition[1]).coerceAtLeast(0)
-            indicator.translationY = originalTranslation + inset
+            val inset = (headerBottom - hostPosition[1]).coerceAtLeast(0)
+            val translation = originalTranslation + inset
+            if (indicator.translationY != translation) indicator.translationY = translation
+            // Keep the native negative-to-positive travel. Reveal only the part
+            // that has crossed the bottom of the header, instead of pinning its top.
+            val hiddenTop = (headerBottom - hostPosition[1] - indicator.top - translation)
+                .roundToInt().coerceIn(0, indicator.height)
+            if (inset == 0 || hiddenTop == 0) {
+                restoreClip()
+                return
+            }
+            clip.set(0, hiddenTop, indicator.width, indicator.height)
+            if (originalClip != null && !clip.intersect(originalClip)) clip.setEmpty()
+            if (indicator.clipBounds != clip) indicator.clipBounds = clip
+            clipApplied = true
         }
 
-        fun restore() { indicator.translationY = originalTranslation }
+        private fun restoreClip() {
+            if (!clipApplied) return
+            indicator.clipBounds = originalClip
+            clipApplied = false
+        }
+
+        fun restore() {
+            restoreClip()
+            indicator.translationY = originalTranslation
+        }
 
         companion object {
-            fun findFor(feed: View): RefreshIndicatorOffset? {
-                var ancestor = feed.parent as? ViewGroup
+            fun findFor(feed: ViewGroup): RefreshIndicatorOffset? {
+                var ancestor: ViewGroup? = feed
                 while (ancestor != null) {
                     val host = ancestor
-                    val supported = generateSequence(host.javaClass as Class<*>?) { it.superclass }.any {
+                    val refreshClass = generateSequence(host.javaClass as Class<*>?) { it.superclass }.firstOrNull {
                         it.name == "tv.danmaku.bili.widget.swiperefresh.SwipeRefreshLayout" ||
                             it.name == "androidx.swiperefreshlayout.widget.SwipeRefreshLayout"
                     }
-                    if (supported) {
-                        // Exact native indicator classes from the 9.16.1 APK.
-                        val indicator = (0 until host.childCount).map { host.getChildAt(it) }.firstOrNull {
-                            it.javaClass.name in setOf("tv.danmaku.bili.widget.swiperefresh.b",
-                                "androidx.swiperefreshlayout.widget.a",
-                                "androidx.swiperefreshlayout.widget.CircleImageView")
-                        } ?: return null
-                        return RefreshIndicatorOffset(host, indicator)
+                    if (refreshClass != null) {
+                        // Both implementations keep the real indicator here even
+                        // when its themed ImageView class changes.
+                        val circle = runCatching {
+                            refreshClass.getDeclaredField("mCircleView").apply { isAccessible = true }.get(host) as? View
+                        }.getOrNull()?.takeIf { it.parent === host }
+                        val indicator = circle ?: (0 until host.childCount).asSequence()
+                            .map(host::getChildAt).firstOrNull {
+                                it.javaClass.name in setOf("tv.danmaku.bili.widget.swiperefresh.b",
+                                    "androidx.swiperefreshlayout.widget.a",
+                                    "androidx.swiperefreshlayout.widget.CircleImageView")
+                            }
+                        if (indicator != null) return RefreshIndicatorOffset(host, indicator)
                     }
                     ancestor = host.parent as? ViewGroup
                 }

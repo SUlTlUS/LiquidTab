@@ -54,6 +54,7 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.XposedBridge
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.HookConfigReader
+import io.github.offlineglass.hook.VerticalScrollGesture
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -106,7 +107,7 @@ internal class NeteaseMeloXHost(
     private var configSubscription: AutoCloseable? = null
     private var lastConfig = 0L
     private var lastFrame = 0L
-    private val scrollGesture = NeteaseScrollGesture(ViewConfiguration.get(activity).scaledTouchSlop.toFloat())
+    private val scrollGesture = VerticalScrollGesture(ViewConfiguration.get(activity).scaledTouchSlop.toFloat())
     private var scrollTarget: WeakReference<View>? = null
     private var disposed = false
     private var resumed = false

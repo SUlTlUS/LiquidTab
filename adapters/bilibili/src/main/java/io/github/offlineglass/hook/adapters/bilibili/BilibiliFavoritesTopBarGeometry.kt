@@ -72,4 +72,8 @@ internal object BilibiliFavoritesTopBarGeometry {
         val surfaceTop = centreY - height / 2
         return intArrayOf(spanLeft, surfaceTop, spanRight, surfaceTop + height)
     }
+
+    /** Returns the high-contrast monochrome icon color matching the active bar palette. */
+    fun iconForegroundColor(dark: Boolean): Int =
+        if (dark) BilibiliVisualPolicy.DARK_FOREGROUND else BilibiliVisualPolicy.LIGHT_FOREGROUND
 }

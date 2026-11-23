@@ -44,6 +44,7 @@ internal object BilibiliThemeRefreshHooks {
     private val trackedLock = Any()
     @Volatile private var equipStyle = BilibiliThemeRefreshContract.FALLBACK_EQUIP_STYLE
     @Volatile private var setStyleMethod: Method? = null
+    @Volatile private var equipFileGetter: Method? = null
     @Volatile private var circleField: Field? = null
     @Volatile private var lastLoadEquipPath: String? = null
 
@@ -65,9 +66,11 @@ internal object BilibiliThemeRefreshHooks {
     /** Returns false when the official getter is unavailable on this version. */
     private fun installDataLayer(loader: ClassLoader): Boolean {
         val manager = find(BilibiliThemeRefreshContract.GARB_MANAGER, loader) ?: return false
+        val getter = runCatching { manager.getDeclaredMethod("getLoadEquipFile") }.getOrNull()
+            ?.takeIf { it.returnType == File::class.java } ?: return false
         var hooked = false
         runCatching {
-            XposedBridge.hookAllMethods(manager, "getLoadEquipFile", object : XC_MethodHook() {
+            XposedBridge.hookMethod(getter, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val context = provider() ?: return
                     val file = loadEquipFile(context) ?: return
@@ -78,6 +81,7 @@ internal object BilibiliThemeRefreshHooks {
                     }
                 }
             })
+            equipFileGetter = getter
             hooked = true
         }
         if (!hooked) return false
@@ -114,7 +118,7 @@ internal object BilibiliThemeRefreshHooks {
             XposedBridge.hookAllMethods(swipe, "i", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val context = provider() ?: return
-                    val hasAsset = loadEquipFile(context) != null
+                    val hasAsset = loadEquipFile(context) != null || hasHostEquip()
                     if (field != null) runCatching {
                         field.setInt(param.thisObject,
                             BilibiliThemeRefreshContract.styleFor(hasAsset, equip))
@@ -152,7 +156,7 @@ internal object BilibiliThemeRefreshHooks {
      */
     fun refreshNow(context: Context) {
         val setter = setStyleMethod ?: return
-        val hasAsset = loadEquipFile(context) != null
+        val hasAsset = loadEquipFile(context) != null || hasHostEquip()
         val style = BilibiliThemeRefreshContract.styleFor(hasAsset, equipStyle)
         val views = synchronized(trackedLock) { tracked.toList() }
         XposedBridge.log("[LiquidTab][Bilibili] refresh rebuild: " +
@@ -192,6 +196,13 @@ internal object BilibiliThemeRefreshHooks {
         val uri = BilibiliThemeRefreshContract.preferredAsset(animated, still) ?: return null
         return File(BilibiliThemeRefreshContract.localPath(uri))
             .takeIf { it.isFile && it.length() > 0L }
+    }
+
+    private fun hasHostEquip(): Boolean {
+        val getter = equipFileGetter ?: return false
+        return runCatching {
+            (XposedBridge.invokeOriginalMethod(getter, null, emptyArray()) as? File)?.isFile == true
+        }.getOrDefault(false)
     }
 
     /** On the search page the stock indicator sits inside the glass header band. */

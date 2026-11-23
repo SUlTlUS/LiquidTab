@@ -23,7 +23,9 @@ internal object BilibiliThemeCatalog {
         /** Extra components shared by every skin of this theme (loading / play_icon / mine video). */
         val extras: Map<String, String> = emptyMap(),
         val mineLoop: Boolean = false,
+        val colors: Map<String, String> = emptyMap(),
     )
+    data class Downloaded(val images: Map<String, ByteArray>, val extras: Map<String, ByteArray>)
 
     fun search(query: String, page: Int): Page {
         val data = api("/x/garb/v2/mall/home/search", "key_word" to query, "pn" to page.toString())
@@ -63,14 +65,16 @@ internal object BilibiliThemeCatalog {
             }
             skins.mapNotNull { skin ->
                 val properties = skin.optJSONObject("properties") ?: return@mapNotNull null
-                val raw = (BilibiliLocalSkin.keys + BilibiliSkinIcons.PUBLISH +
-                    BilibiliSkinIcons.PUBLISH_SELECTED).associateWith { properties.optString(it) }
-                val urls = BilibiliSkinIcons.urls(BilibiliLocalSkin.keys, raw)
+                val fields = properties.strings()
+                val urls = BilibiliSkinIcons.urls(BilibiliLocalSkin.keys, fields)
                 if (urls.isEmpty()) null else Theme(skin.optString("name").ifBlank { result.name }, urls,
                     properties.optString("image_cover").ifBlank { properties.optString("image_preview") }
-                        .ifBlank { result.cover }.trim())
+                        .ifBlank { result.cover }.trim(),
+                    extras = extras + BilibiliThemeExtras.urls(fields),
+                    mineLoop = mineLoop || BilibiliThemeExtras.mineLoop(fields),
+                    colors = BilibiliGarbColors.read(properties))
             }
-        }.map { it.copy(extras = extras, mineLoop = mineLoop) }.distinct()
+        }.distinct()
     }
 
     /** Extra component fields live on the response itself or on suit_items children. */
@@ -103,8 +107,20 @@ internal object BilibiliThemeCatalog {
         }.filter { it > 0 }.distinct().take(20)
     }
 
-    fun download(theme: Theme): Map<String, ByteArray> = theme.images.mapValues { (_, address) ->
-        get(BilibiliCoverUrls.checked(address), BilibiliLocalSkin.MAX_IMAGE_BYTES)
+    fun download(theme: Theme): Downloaded {
+        val packageFiles = fetchPackage(theme)
+        val images = packageFiles.filterKeys { it in BilibiliLocalSkin.keys }.toMutableMap()
+        theme.images.forEach { (name, address) ->
+            if (name in images) return@forEach
+            val image = runCatching {
+                getRetrying(address, BilibiliLocalSkin.MAX_IMAGE_BYTES)
+                    .also { require(BilibiliSkinLibrary.hasImage(it)) }
+            }
+            if (image.isSuccess) images[name] = image.getOrThrow()
+            else if ("$name.svga" !in packageFiles) image.getOrThrow()
+        }
+        require(images.isNotEmpty()) { "主题没有可用的图片素材" }
+        return Downloaded(images, downloadExtras(theme, packageFiles))
     }
 
     /** Best-effort detail previews: one broken CDN asset must not hide the others. */
@@ -121,11 +137,10 @@ internal object BilibiliThemeCatalog {
      * fetchable), while the refresh/play-icon assets have plain CDN URLs. A
      * missing component is skipped instead of failing the whole skin.
      */
-    fun downloadExtras(theme: Theme): Map<String, ByteArray> {
-        val result = mutableMapOf<String, ByteArray>()
-        theme.extras[BilibiliThemeExtras.PACKAGE]?.takeIf { it.isNotBlank() }?.let { address ->
-            runCatching { extractPackage(address, result) }
-        }
+    fun downloadExtras(theme: Theme): Map<String, ByteArray> = downloadExtras(theme, fetchPackage(theme))
+
+    private fun downloadExtras(theme: Theme, packageFiles: Map<String, ByteArray>): Map<String, ByteArray> {
+        val result = packageFiles.filterKeys { it in BilibiliThemeExtras.ASSETS }.toMutableMap()
         BilibiliThemeExtras.ASSETS.forEach { asset ->
             val address = theme.extras[asset] ?: return@forEach
             if (result.containsKey(asset)) return@forEach
@@ -149,21 +164,34 @@ internal object BilibiliThemeCatalog {
         throw failure ?: IOException("扩展素材无法下载")
     }
 
-    private fun extractPackage(address: String, result: MutableMap<String, ByteArray>) {
+    private fun fetchPackage(theme: Theme): Map<String, ByteArray> {
+        val address = theme.extras[BilibiliThemeExtras.PACKAGE]?.takeIf(String::isNotBlank) ?: return emptyMap()
+        return runCatching { extractPackage(address) }.getOrDefault(emptyMap())
+    }
+
+    private fun extractPackage(address: String): Map<String, ByteArray> {
         val bytes = getRetrying(address, MAX_PACKAGE_BYTES)
+        val result = mutableMapOf<String, ByteArray>()
         var total = 0
+        var count = 0
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var entry = zip.nextEntry
-            while (entry != null && total <= MAX_PACKAGE_BYTES) {
-                val asset = BilibiliThemeExtras.assetForZipEntry(entry.name)
-                if (asset != null && !result.containsKey(asset)) {
-                    val data = BilibiliLocalSkin.readBounded(zip, MAX_EXTRA_BYTES)
-                    total += data.size
-                    if (total <= MAX_PACKAGE_BYTES) result[asset] = data
+            while (entry != null) {
+                require(++count <= 128)
+                val file = entry.name.substringAfterLast('/')
+                val image = file.substringBeforeLast('.').takeIf { it in BilibiliLocalSkin.keys }
+                val extra = BilibiliThemeExtras.assetForZipEntry(entry.name)
+                val data = BilibiliLocalSkin.readBounded(zip, MAX_PACKAGE_BYTES - total)
+                total += data.size
+                if (!entry.isDirectory && data.isNotEmpty()) {
+                    if (image != null && data.size <= BilibiliLocalSkin.MAX_IMAGE_BYTES &&
+                        BilibiliSkinLibrary.hasImage(data)) result.putIfAbsent(image, data)
+                    if (extra != null && data.size <= MAX_EXTRA_BYTES) result.putIfAbsent(extra, data)
                 }
                 entry = zip.nextEntry
             }
         }
+        return result
     }
 
     /**
@@ -184,6 +212,17 @@ internal object BilibiliThemeCatalog {
             failure = IOException("封面不是有效的图片")
         }
         throw failure ?: IOException("封面无法读取")
+    }
+
+    /** Full-resolution cover for detail display; falls back to resized cover only if needed. */
+    fun originalCover(address: String): ByteArray {
+        val plainUrl = BilibiliCoverUrls.plain(BilibiliCoverUrls.normalize(address))
+        val plainBytes = runCatching {
+            get(BilibiliCoverUrls.checked(plainUrl), BilibiliSkinLibrary.MAX_COVER_DOWNLOAD_BYTES)
+                .takeIf { it.isNotEmpty() && BilibiliSkinLibrary.hasImage(it) }
+        }.getOrNull()
+        if (plainBytes != null) return plainBytes
+        return cover(address)
     }
 
     private fun api(path: String, vararg params: Pair<String, String>): JSONObject {

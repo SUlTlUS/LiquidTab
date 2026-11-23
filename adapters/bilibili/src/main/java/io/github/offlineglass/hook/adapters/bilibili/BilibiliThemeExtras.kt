@@ -19,10 +19,11 @@ internal object BilibiliThemeExtras {
     const val PLAY_PREVIEW = "play_preview"
     const val PLAY_DRAG_ICON = "play_drag_icon"
     const val PLAY_ICON = "play_icon"
+    val ANIMATED_TAB_ICONS = BilibiliSkinIcons.selectedIcons.map { "$it.svga" }.toSet()
 
     /** Everything except the package URL can be handed to the host as a file. */
     val ASSETS = setOf(MINE_VIDEO, MINE_BG, MINE_SQUARED, LOADING, LOADING_FRAME,
-        PLAY_LEFT, PLAY_MIDDLE, PLAY_RIGHT, PLAY_PREVIEW, PLAY_DRAG_ICON, PLAY_ICON)
+        PLAY_LEFT, PLAY_MIDDLE, PLAY_RIGHT, PLAY_PREVIEW, PLAY_DRAG_ICON, PLAY_ICON) + ANIMATED_TAB_ICONS
 
     private val DIRECT = mapOf(
         MINE_BG to "head_myself_bg",
@@ -57,6 +58,7 @@ internal object BilibiliThemeExtras {
     fun assetForZipEntry(name: String): String? {
         val base = name.substringAfterLast('/').lowercase()
         return when {
+            base in ANIMATED_TAB_ICONS -> base
             base == "head_myself_mp4_bg.mp4" -> MINE_VIDEO
             base.startsWith("head_myself_bg.") -> MINE_BG
             base.startsWith("head_myself_squared_bg.") -> MINE_SQUARED

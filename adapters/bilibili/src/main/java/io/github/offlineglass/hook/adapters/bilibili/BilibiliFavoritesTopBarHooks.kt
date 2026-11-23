@@ -9,6 +9,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RenderNode
 import android.graphics.drawable.Drawable
@@ -21,6 +23,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -71,7 +74,7 @@ internal object BilibiliFavoritesTopBarHooks {
     }
 
     private enum class ControlKind { ICON, TAB_CAPSULE }
-    private data class ControlSpec(val kind: ControlKind)
+    private data class ControlSpec(val kind: ControlKind, val tintForeground: Boolean = false)
     private data class SizeRequest(val width: Int? = null, val height: Int? = null, val gravity: Int? = null)
     private data class SizeSnapshot(val width: Int, val height: Int, val gravity: Int?)
     private data class MarginRequest(
@@ -464,7 +467,7 @@ internal object BilibiliFavoritesTopBarHooks {
                     for (index in 0 until toolbar.childCount) {
                         val child = toolbar.getChildAt(index)
                         if (child is ImageButton && child.isShown) {
-                            live[child] = ControlSpec(ControlKind.ICON)
+                            live[child] = ControlSpec(ControlKind.ICON, tintForeground = true)
                             standardSizes[child] = SizeRequest(
                                 width = componentControlSize,
                                 height = componentControlSize,
@@ -475,12 +478,16 @@ internal object BilibiliFavoritesTopBarHooks {
                     }
                     val mainTabLayout = toolbar.findViewById<ViewGroup>(toolbar.biliId("tab_layout"))
                     mainTabLayout?.takeIf { it.isShown }?.let { tabs ->
+                        nextContrastViews[tabs] = dark
                         standardSizes[tabs] = SizeRequest(
                             height = componentControlSize,
                             gravity = Gravity.CENTER,
                         )
                         unclippedViews += tabs
-                        (tabs.getChildAt(0) as? ViewGroup)?.let { unclippedViews += it }
+                        (tabs.getChildAt(0) as? ViewGroup)?.let { strip ->
+                            unclippedViews += strip
+                            nextContrastViews[strip] = dark
+                        }
                         live[tabs] = ControlSpec(ControlKind.TAB_CAPSULE)
                     }
                 }
@@ -687,7 +694,7 @@ internal object BilibiliFavoritesTopBarHooks {
                     surfaces.remove(view)?.restore()
                 }
                 for ((view, spec) in live) {
-                    val control = surfaces.getOrPut(view) { GlassControl(view, spec.kind) }
+                    val control = surfaces.getOrPut(view) { GlassControl(view, spec.kind, spec.tintForeground) }
                     control.update(config, dark, glassSource, sample)
                 }
             }.onFailure {
@@ -1159,12 +1166,29 @@ internal object BilibiliFavoritesTopBarHooks {
         }
     }
 
-    private class GlassControl(private val view: View, private val kind: ControlKind) {
+    private data class SavedIconTint(
+        val tintList: ColorStateList?,
+        val tintMode: PorterDuff.Mode?,
+        val colorFilter: ColorFilter?,
+        val drawable: Drawable?,
+        val drawableColorFilter: ColorFilter?,
+    )
+
+    private class GlassControl(
+        private val view: View,
+        private val kind: ControlKind,
+        private val tintForeground: Boolean = false,
+    ) {
         private var nativeBackground: Drawable? = view.background
         private var nativeTint: ColorStateList? = view.backgroundTintList
         private val nativeClipToOutline = view.clipToOutline
         private val childBackgrounds = WeakHashMap<View, Drawable?>()
         private val childTints = WeakHashMap<View, ColorStateList?>()
+        private val savedIcons = WeakHashMap<ImageView, SavedIconTint>()
+        private var appliedDark: Boolean? = null
+        private var appliedIconColor: Int = 0
+        private var appliedTintList: ColorStateList? = null
+        private var appliedColorFilter: PorterDuffColorFilter? = null
         private var applied = false
         private val glass = BilibiliTopBarGlass(view).apply {
             inputSurface = false
@@ -1209,6 +1233,7 @@ internal object BilibiliFavoritesTopBarHooks {
                 nativeBackground = view.background
                 view.background = standardBackground
             }
+            if (tintForeground) applyIconForeground(dark)
             applied = true
             standardBackground.refreshGeometry()
             glass.backdropBaseColor = if (dark) 0xff17181a.toInt() else Color.WHITE
@@ -1216,11 +1241,83 @@ internal object BilibiliFavoritesTopBarHooks {
             if (source?.isDirty == true) glass.refreshBackdrop()
         }
 
+        private fun applyIconForeground(dark: Boolean) {
+            val iconColor = BilibiliFavoritesTopBarGeometry.iconForegroundColor(dark)
+            val themeChanged = appliedDark != dark
+            if (themeChanged || appliedColorFilter == null || appliedIconColor != iconColor) {
+                appliedDark = dark
+                appliedIconColor = iconColor
+                appliedTintList = ColorStateList.valueOf(iconColor)
+                appliedColorFilter = PorterDuffColorFilter(iconColor, PorterDuff.Mode.SRC_IN)
+            }
+            val filter = appliedColorFilter ?: return
+            val tintList = appliedTintList ?: return
+            val stack = ArrayDeque<View>()
+            stack.addLast(view)
+            while (stack.isNotEmpty()) {
+                val next = stack.removeLast()
+                if (next is ImageView) {
+                    val drawable = next.drawable
+                    val existing = savedIcons[next]
+                    if (existing == null) {
+                        savedIcons[next] = SavedIconTint(
+                            tintList = next.imageTintList,
+                            tintMode = next.imageTintMode,
+                            colorFilter = next.colorFilter,
+                            drawable = drawable,
+                            drawableColorFilter = drawable?.colorFilter,
+                        )
+                    } else if (drawable !== existing.drawable && drawable?.colorFilter !== filter) {
+                        savedIcons[next] = existing.copy(
+                            drawable = drawable,
+                            drawableColorFilter = drawable?.colorFilter,
+                        )
+                    }
+                    var changed = themeChanged
+                    if (next.imageTintList?.defaultColor != iconColor) {
+                        next.imageTintList = tintList
+                        changed = true
+                    }
+                    if (next.imageTintMode != PorterDuff.Mode.SRC_IN) {
+                        next.imageTintMode = PorterDuff.Mode.SRC_IN
+                        changed = true
+                    }
+                    if (next.colorFilter !== filter) {
+                        next.colorFilter = filter
+                        changed = true
+                    }
+                    if (drawable != null && drawable.colorFilter !== filter) {
+                        drawable.colorFilter = filter
+                        changed = true
+                    }
+                    if (changed) next.invalidate()
+                }
+                if (next is ViewGroup) {
+                    for (index in 0 until next.childCount) stack.addLast(next.getChildAt(index))
+                }
+            }
+        }
+
         fun restore() {
             standardBackground.release()
             if (applied && view.background === standardBackground) view.background = nativeBackground
             if (applied && view.backgroundTintList == null) view.backgroundTintList = nativeTint
             if (applied && kind == ControlKind.TAB_CAPSULE) view.clipToOutline = nativeClipToOutline
+            val filter = appliedColorFilter
+            savedIcons.forEach { (iv, saved) ->
+                val drawable = iv.drawable
+                if (iv.colorFilter === filter || filter == null) iv.colorFilter = saved.colorFilter
+                if (drawable != null && (drawable.colorFilter === filter || filter == null)) {
+                    drawable.colorFilter = if (drawable === saved.drawable) saved.drawableColorFilter else null
+                }
+                iv.imageTintList = saved.tintList
+                iv.imageTintMode = saved.tintMode
+                iv.invalidate()
+            }
+            savedIcons.clear()
+            appliedDark = null
+            appliedTintList = null
+            appliedColorFilter = null
             childBackgrounds.forEach { (child, bg) ->
                 if (child.background == null) child.background = bg
             }

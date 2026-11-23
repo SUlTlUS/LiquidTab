@@ -1,16 +1,18 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
-/** Pure JVM policy for seeking the injected mine-page clip back before EOF. */
+/** Pure JVM policy for configuring steady native looping on the injected mine-page clip. */
 internal object BilibiliMineLoopContract {
     const val IJK_PLAYER = "tv.danmaku.ijk.media.player.IjkMediaPlayer"
     const val EXTRAS_DIR_MARK = "/liquidtab-bilibili-extras/"
     const val MINE_VIDEO_ASSET = "mine_video"
+    const val PREVIEW_TAG_OPTION = "liquidtab-preview"
+    const val OPT_CATEGORY_PLAYER = 4
 
-    const val EARLY_SEEK_MS = 150L
-    const val MIN_DURATION_MS = 600L
-    const val POLL_MS = 50L
-    const val IDLE_POLL_MS = 250L
-    const val MAX_FAILURES = 200
+    val STEADY_PLAYER_OPTIONS: Map<String, Long> = mapOf(
+        "packet-buffering" to 0L,
+        "framedrop" to 0L,
+        "sync-av-start" to 0L,
+    )
 
     /** Only match clips injected by BilibiliSkinExtrasStore. */
     fun isMineVideoSource(source: String?): Boolean {
@@ -19,7 +21,15 @@ internal object BilibiliMineLoopContract {
         return path.contains(EXTRAS_DIR_MARK) && path.endsWith("/$MINE_VIDEO_ASSET")
     }
 
-    fun shouldEarlySeek(positionMs: Long, durationMs: Long): Boolean =
-        positionMs >= 0L && durationMs > MIN_DURATION_MS &&
-            positionMs >= durationMs - EARLY_SEEK_MS
+    fun isStaleMineSource(activeSource: String?, currentUri: String?): Boolean {
+        if (!isMineVideoSource(activeSource)) return false
+        if (currentUri.isNullOrBlank()) return true
+        return activeSource!!.removePrefix("file://") != currentUri.removePrefix("file://")
+    }
+
+    fun overridePlayerOption(category: Int, name: String?, forceLoop: Boolean): Long? {
+        if (category != OPT_CATEGORY_PLAYER || name == null) return null
+        if (name == "loop") return if (forceLoop) 0L else null
+        return STEADY_PLAYER_OPTIONS[name]
+    }
 }
