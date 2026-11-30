@@ -67,6 +67,12 @@ internal object BilibiliTopBarHooks {
     private var dispatchHook: XC_MethodHook? = null
     private var installed = false
 
+    fun onSkinChanged() {
+        BilibiliDynamicCompose.onSkinChanged()
+        sessions.keys.toList().forEach { it.window?.decorView?.postInvalidateOnAnimation() }
+        searchSessions.keys.toList().forEach { it.window?.decorView?.postInvalidateOnAnimation() }
+    }
+
     /**
      * Register a row for the shared foreground recording hook. The global
      * ViewGroup hook covers the common case; a host subclass that declares its
@@ -123,10 +129,14 @@ internal object BilibiliTopBarHooks {
         // only our registered decorative views transparent while glass owns it.
         XposedBridge.hookAllMethods(View::class.java, "setAlpha", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                if (suppressedOrnaments.isEmpty()) return
                 val view = param.thisObject as? View ?: return
                 val ornament = suppressedOrnaments[view] ?: return
                 val alpha = param.args.firstOrNull() as? Float ?: return
-                if (!ornament.writing) ornament.nativeAlpha = alpha
+                if (!ornament.writing && ornament.nativeAlpha != alpha) {
+                    ornament.nativeAlpha = alpha
+                    view.postInvalidateOnAnimation()
+                }
                 param.args[0] = 0f
             }
         })
@@ -203,15 +213,16 @@ internal object BilibiliTopBarHooks {
 
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as? View ?: return
-                if (inkRows[view] != null) {
+                val recorder = if (inkRows.isEmpty()) null else inkRows[view]
+                if (recorder != null) {
                     val stack = dispatchStack.get() ?: ArrayList<View>(4).also { dispatchStack.set(it) }
                     val nested = stack.contains(view)
                     stack.add(view)
                     if (nested) return
                 }
-                if (glassRows[view] == true) drawingRow.set(view)
+                if (glassRows.isNotEmpty() && glassRows[view] == true) drawingRow.set(view)
                 BilibiliTopBarContrast.begin(view)
-                val recorder = inkRows[view] ?: return
+                recorder ?: return
                 val canvas = param.args.firstOrNull() as? Canvas ?: return
                 val recording = recorder.beginForeground(canvas) ?: return
                 captures[param] = recorder to canvas
@@ -219,20 +230,22 @@ internal object BilibiliTopBarHooks {
             }
             override fun afterHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as? View ?: return
-                if (inkRows[view] != null) {
+                if (inkRows.isNotEmpty() && inkRows[view] != null) {
                     val stack = dispatchStack.get()
                     if (stack.isNullOrEmpty() || stack.lastOrNull() !== view) return
                     stack.removeAt(stack.lastIndex)
                     if (stack.contains(view)) return   // nested super call; outer owns the frame
                 }
                 try {
-                    captures.remove(param)?.let { (recorder, canvas) ->
-                        param.args[0] = canvas
-                        recorder.finishForeground(canvas, draw = param.throwable == null)
+                    if (captures.isNotEmpty()) {
+                        captures.remove(param)?.let { (recorder, canvas) ->
+                            param.args[0] = canvas
+                            recorder.finishForeground(canvas, draw = param.throwable == null)
+                        }
                     }
                 } finally {
                     if (drawingRow.get() === param.thisObject) drawingRow.remove()
-                    (param.thisObject as? View)?.let(BilibiliTopBarContrast::end)
+                    BilibiliTopBarContrast.end(view)
                 }
             }
         }
@@ -552,7 +565,6 @@ internal object BilibiliTopBarHooks {
             if (!active) {
                 active = true
                 bar.background = null
-                decoration?.suppress()
                 contentSurfaces[source] = true
                 source.setPadding(source.paddingLeft, source.paddingTop, source.paddingRight, 0)
                 if (source.top != 0) source.offsetTopAndBottom(-source.top)
@@ -563,6 +575,7 @@ internal object BilibiliTopBarHooks {
                 }
                 android.util.Log.i("LiquidTabTopBar", "Installed native top bar: ${bar.javaClass.name}")
             }
+            decoration?.suppress()
             category?.apply(bar)
             bar.getLocationInWindow(parentPosition)
             val barY = parentPosition[1]
@@ -639,8 +652,9 @@ internal object BilibiliTopBarHooks {
                 homeSkinOrigins.clear()
                 homeSkinWindowSize.set(root.width, root.height)
             }
-            val primarySkin = decoration?.view?.takeIf { it.isShown && it.width > 0 && it.height > 0 }
-            val skin = primarySkin ?: category?.skin?.takeIf { it.isShown && it.width > 0 && it.height > 0 }
+            val primarySkin = decoration?.takeIf { it.canProjectSkin() }
+            val ornament = primarySkin ?: category?.skin
+            val skin = ornament?.view
             val skinOrigin = skin?.let { decoration ->
                 homeSkinOrigins.getOrPut(decoration) {
                     decoration.getLocationInWindow(parentPosition)
@@ -672,12 +686,9 @@ internal object BilibiliTopBarHooks {
             overlay.getLocationInWindow(parentPosition)
             if (parentPosition[1] != 0) overlay.translationY -= parentPosition[1].toFloat()
             overlay.setBlurViewport(collapseOffset, extent)
-            BilibiliLocalSkin.request(root)
-            overlay.skinArtwork = BilibiliLocalSkin.artwork?.header.takeUnless {
-                BilibiliNativeSkinHooks.usesFrameHeader(skin)
-            }
             overlay.skin = skin
             overlay.skinWindowOrigin = skinOrigin
+            overlay.skinViewAlpha = ornament?.nativeAlpha ?: 0f
             overlay.skinAlpha = skinAlpha
             overlay.applyTopBlurConfig(config.searchBlur, dark)
             overlay.update(dark, backdrop)
@@ -833,6 +844,7 @@ internal object BilibiliTopBarHooks {
         private var warned = false
         private val sharedRows = mutableListOf<RowState>()
         private val sharedPadding = mutableMapOf<ViewGroup, FeedPadding>()
+        private val parentY = IntArray(2)
         private val headerPosition = IntArray(2)
         private val listPosition = IntArray(2)
         private var mediator: MediatorChrome? = null
@@ -843,7 +855,6 @@ internal object BilibiliTopBarHooks {
 
         fun update(config: GlassConfig) {
             composeHeader = false
-            BilibiliLocalSkin.request(root)
             if (!ownsViewport) {
                 ownsViewport = true
                 content?.let { contentSurfaces[it] = true; it.requestLayout() }
@@ -908,7 +919,9 @@ internal object BilibiliTopBarHooks {
                 else -> root.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                     Configuration.UI_MODE_NIGHT_YES
             }
-            val skin = ornaments.firstOrNull { ornament -> name(ornament.view) == "fo_main_top_layout" }?.view
+            val skin = ornaments.firstOrNull { ornament ->
+                name(ornament.view) == "fo_main_top_layout" && ornament.canProjectSkin()
+            }
             val strip = find(root) { name(it) == "dy_app_bar" && it.isShown } as? ViewGroup
             if (mediator?.bar !== strip) {
                 mediator?.restore()
@@ -962,16 +975,14 @@ internal object BilibiliTopBarHooks {
                 }
             }
             sharedBlur?.let { blur ->
-                val parentY = IntArray(2)
                 parent.getLocationInWindow(parentY)
                 bar.getLocationInWindow(headerPosition)
                 val extent = headerPosition[1] + bar.height + (24f * bar.resources.displayMetrics.density).roundToInt()
                 if (blur.layoutParams.height != extent) blur.layoutParams = blur.layoutParams.apply { height = extent }
                 blur.translationY = -parentY[1].toFloat()
-                blur.skinArtwork = BilibiliLocalSkin.artwork?.header.takeUnless {
-                    BilibiliNativeSkinHooks.usesFollowingHeader() && ornaments.isNotEmpty()
-                }
-                blur.skin = ornaments.firstOrNull()?.view
+                val skin = ornaments.firstOrNull { it.canProjectSkin() }
+                blur.skin = skin?.view
+                blur.skinViewAlpha = skin?.nativeAlpha ?: 0f
                 blur.skinAlpha = skinAlpha
                 blur.applyTopBlurConfig(config.searchBlur, dark)
                 blur.update(dark, source)
@@ -1061,6 +1072,7 @@ internal object BilibiliTopBarHooks {
         private var appliedIconFilter: android.graphics.PorterDuffColorFilter? = null
         private val position = IntArray(2)
         private val parentPosition = IntArray(2)
+        private val blurPosition = IntArray(2)
         private val size = (36f * density).roundToInt()
         private val buttonRow: RowState?
         val endInset: Int get() = if (button?.visibility == View.VISIBLE) size + (8f * density).roundToInt() else 0
@@ -1100,7 +1112,7 @@ internal object BilibiliTopBarHooks {
             blur.elevation = density
         }
 
-        fun update(categories: View?, config: GlassConfig, dark: Boolean, skin: View?, backdrop: View?): RenderNode? {
+        fun update(categories: View?, config: GlassConfig, dark: Boolean, skin: ChromeOrnament?, backdrop: View?): RenderNode? {
             BilibiliTopBarContrast.register(toolbar, dark)
             if (toolbar.background != null) { originalBackground = toolbar.background; toolbar.background = null }
             toolbar.clipToOutline = false
@@ -1115,15 +1127,12 @@ internal object BilibiliTopBarHooks {
             blur.layoutParams?.let { params ->
                 if (params.height != extent) { params.height = extent; blur.layoutParams = params }
             }
-            val blurPosition = IntArray(2)
             (blur.parent as? View)?.getLocationInWindow(blurPosition)
             blur.translationY = -blurPosition[1].toFloat()
             blur.applyTopBlurConfig(config.searchBlur, dark)
             blur.update(dark, backdrop)
-            blur.skinArtwork = BilibiliLocalSkin.artwork?.header.takeUnless {
-                BilibiliNativeSkinHooks.usesFollowingHeader() && skin != null
-            }
-            blur.skin = skin
+            blur.skin = skin?.view
+            blur.skinViewAlpha = skin?.nativeAlpha ?: 0f
             blur.skinAlpha = skinAlphaFor(backdrop?.let { paddingTargets(it, null) }.orEmpty())
             val sample = blur.sampleForGlass(config)
             buttons.visibility = if (categories?.isShown == true) View.VISIBLE else View.INVISIBLE
@@ -1331,17 +1340,18 @@ internal object BilibiliTopBarHooks {
             view.invalidate()
         }
 
+        private val firstChildPoint = IntArray(2)
+
         /** Offset of the topmost visible item relative to the list viewport. */
         private fun firstVisibleChildOffset(): Int {
-            val point = IntArray(2)
-            view.getLocationInWindow(point)
-            val feedTop = point[1]
+            view.getLocationInWindow(firstChildPoint)
+            val feedTop = firstChildPoint[1]
             var best = Int.MAX_VALUE
             for (i in 0 until view.childCount) {
                 val child = view.getChildAt(i)
                 if (child.height <= 0 || !child.isShown) continue
-                child.getLocationInWindow(point)
-                best = minOf(best, point[1] - feedTop)
+                child.getLocationInWindow(firstChildPoint)
+                best = minOf(best, firstChildPoint[1] - feedTop)
             }
             return if (best == Int.MAX_VALUE) -1 else best
         }
@@ -1697,7 +1707,7 @@ internal object BilibiliTopBarHooks {
         private val originalTopToBottom = topToBottom?.getInt(params)
         private var applied = false
         val isApplied: Boolean get() = applied
-        val skin: View? get() = ornaments.firstOrNull { it.view is ImageView }?.view
+        val skin: ChromeOrnament? get() = ornaments.firstOrNull { it.view is ImageView && it.canProjectSkin() }
 
         fun apply(bar: View) {
             if (pager == null || params == null || topToTop == null || topToBottom == null) return
@@ -1739,9 +1749,14 @@ internal object BilibiliTopBarHooks {
     private class ChromeOrnament(val view: View) {
         var nativeAlpha = view.alpha
         var writing = false
+        fun canProjectSkin() = nativeAlpha > 0f && view.isShown && view.width > 0 && view.height > 0 &&
+            (view !is ImageView || view.drawable != null || view.background != null)
+
         fun suppress() {
             suppressedOrnaments[view] = this
-            if (view.alpha == 0f) return
+            val current = view.alpha
+            if (current == 0f) return
+            nativeAlpha = current
             writing = true
             try { view.alpha = 0f } finally { writing = false }
         }

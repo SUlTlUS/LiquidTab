@@ -7,10 +7,8 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
-import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import android.view.WindowManager
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -83,36 +81,7 @@ internal class BilibiliThemeDetailPage(
         }
         val root = sketch.view
         setContentView(root)
-        runCatching {
-            window?.apply {
-                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                setDecorFitsSystemWindows(false)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    attributes = attributes.apply {
-                        layoutInDisplayCutoutMode =
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    }
-                }
-                @Suppress("DEPRECATION")
-                clearFlags(
-                    WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
-                        WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION,
-                )
-                @Suppress("DEPRECATION")
-                addFlags(
-                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
-                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                )
-                @Suppress("DEPRECATION")
-                statusBarColor = AndroidColor.TRANSPARENT
-                @Suppress("DEPRECATION")
-                navigationBarColor = AndroidColor.TRANSPARENT
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    isStatusBarContrastEnforced = false
-                    isNavigationBarContrastEnforced = false
-                }
-            }
-        }
+        configureThemeWindow()
         root.post { updateSystemBarsAppearance(headerTopDark ?: dark) }
         root.requestApplyInsets()
     }

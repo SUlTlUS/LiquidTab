@@ -121,8 +121,7 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
             }
         }
         setContentView(root)
-        window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        window?.setDecorFitsSystemWindows(false)
+        configureThemeWindow()
         root.requestApplyInsets()
         refreshRows()
         updateControls()
@@ -618,39 +617,37 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
                     ?.takeIf { it.size <= BilibiliSkinLibrary.MAX_COVER_BYTES }
             }
             val extras = downloaded.extras
-            val skin = withContext(NonCancellable) {
+            withContext(NonCancellable) {
                 withContext(Dispatchers.IO) {
+                    BilibiliLocalSkin.validateImages(images)
                     val key = BilibiliSkinLibrary.put(owner, result.name, theme.name,
                         result.cover, coverBytes, images, effectPreviewBytes, theme.colors)
                     BilibiliSkinExtrasStore.put(owner, key, extras, theme.mineLoop)
-                    val artwork = BilibiliLocalSkin.save(owner, theme.name, images)
                     BilibiliSkinLibrary.setCurrent(owner, key)
-                    artwork
-                }.also { BilibiliLocalSkin.publish(it) }
+                }
+                BilibiliSkinExtrasHooks.notifySkinChanged(owner)
             }
-            statusText = "已应用 ${skin.name}" +
+            statusText = "已应用 ${theme.name}" +
                 if (extras.isEmpty()) "" else " · ${extras.size} 项扩展素材"
-            BilibiliSkinExtrasHooks.notifySkinChanged(owner)
             loadDownloads()
             if (downloadedMode) refreshRows()
         }
 
     private fun applyLocal(entry: BilibiliSkinIndex.Entry) = run("正在应用 ${entry.name}…") {
-        val stored = withContext(Dispatchers.IO) { BilibiliSkinLibrary.load(owner, entry.key) }
+        val name = withContext(Dispatchers.IO) {
+            val stored = BilibiliSkinLibrary.load(owner, entry.key)
+            BilibiliLocalSkin.validateImages(stored.images)
+            stored.name
+        }
         withContext(NonCancellable) {
-            val skin = withContext(Dispatchers.IO) {
-                BilibiliLocalSkin.save(owner, stored.name, stored.images).also {
-                    BilibiliSkinLibrary.setCurrent(owner, entry.key)
-                }
-            }
-            BilibiliLocalSkin.publish(skin)
+            withContext(Dispatchers.IO) { BilibiliSkinLibrary.setCurrent(owner, entry.key) }
+            BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         }
         val hasExtras = withContext(Dispatchers.IO) {
             BilibiliThemeExtras.ASSETS.any { BilibiliSkinExtrasStore.uri(owner, entry.key, it) != null }
         }
-        statusText = "已应用 ${stored.name}" +
+        statusText = "已应用 $name" +
             if (hasExtras) "" else " · 无扩展素材，请重新下载一次（空间背景将用顶图兜底）"
-        BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         refreshRows()
     }
 
@@ -683,9 +680,6 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         BilibiliSkinPartsStore.setIconScale(owner, iconScale)
         BilibiliLocalSkin.updateSettings(enabled, iconScale)
         statusText = currentSkin()
-        // The hook renderer keeps a memory snapshot; publish once so the
-        // navigation artwork and its cached drawing are rebuilt immediately.
-        BilibiliLocalSkin.publish(BilibiliLocalSkin.artwork)
         BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         refreshRows()
     }
@@ -698,22 +692,25 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
     }
 
     private fun removeLocal(entry: BilibiliSkinIndex.Entry) = run("正在删除…") {
-        val wasCurrent = BilibiliSkinLibrary.current(owner) == entry.key
-        withContext(NonCancellable) {
-            withContext(Dispatchers.IO) {
-                BilibiliSkinLibrary.remove(owner, entry.key)
-                BilibiliSkinExtrasStore.remove(owner, entry.key)
-            }
-            if (wasCurrent) {
-                withContext(Dispatchers.IO) { BilibiliLocalSkin.clear(owner) }
-                BilibiliLocalSkin.publish(null)
+        val wasCurrent = withContext(NonCancellable) {
+            val previous = withContext(Dispatchers.IO) { BilibiliSkinLibrary.current(owner) }
+            try {
+                withContext(Dispatchers.IO) {
+                    val selected = BilibiliSkinLibrary.remove(owner, entry.key)
+                    BilibiliSkinExtrasStore.remove(owner, entry.key)
+                    selected
+                }
+            } finally {
+                if (previous == entry.key) {
+                    val current = withContext(Dispatchers.IO) { BilibiliSkinLibrary.current(owner) }
+                    if (current != previous) BilibiliSkinExtrasHooks.notifySkinChanged(owner)
+                }
             }
         }
         downloads.removeAll { it.key == entry.key }
         updateTabs()
         refreshRows()
         statusText = if (wasCurrent) "已删除并恢复默认皮肤" else "已删除 ${entry.name}"
-        BilibiliSkinExtrasHooks.notifySkinChanged(owner)
     }
 
     private fun pickImport() {
@@ -762,14 +759,10 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
 
     private fun clearSkin() = run("正在恢复…") {
         withContext(NonCancellable) {
-            withContext(Dispatchers.IO) {
-                BilibiliLocalSkin.clear(owner)
-                BilibiliSkinLibrary.setCurrent(owner, null)
-            }
-            BilibiliLocalSkin.publish(null)
+            withContext(Dispatchers.IO) { BilibiliSkinLibrary.setCurrent(owner, null) }
+            BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         }
         statusText = "已恢复默认皮肤"
-        BilibiliSkinExtrasHooks.notifySkinChanged(owner)
         if (downloadedMode) refreshRows()
     }
 
@@ -794,7 +787,6 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
     }
 
     private fun refreshRows() {
-        val current = BilibiliSkinLibrary.current(owner)
         failed.clear()
         rows.clear()
         if (downloadedMode) {
@@ -845,7 +837,7 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         BilibiliSkinLibrary.decodeCover(it)
     }
 
-    private fun currentSkin() = BilibiliLocalSkin.artwork?.let { "当前皮肤 · ${it.name}" } ?: "当前使用默认皮肤"
+    private fun currentSkin() = BilibiliSkinLibrary.currentName(owner)?.let { "当前皮肤 · $it" } ?: "当前使用默认皮肤"
     companion object {
         private fun pageTheme(activity: Activity): Int = if (activity.resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) android.R.style.Theme_Material_NoActionBar

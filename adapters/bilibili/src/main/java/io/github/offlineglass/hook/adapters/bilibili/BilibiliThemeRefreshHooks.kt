@@ -37,7 +37,6 @@ import java.util.WeakHashMap
  */
 internal object BilibiliThemeRefreshHooks {
     private var installed = false
-    private var provider: () -> Context? = { null }
     @Volatile private var dataLayerInstalled = false
 
     private val tracked = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
@@ -48,18 +47,18 @@ internal object BilibiliThemeRefreshHooks {
     @Volatile private var circleField: Field? = null
     @Volatile private var lastLoadEquipPath: String? = null
 
-    private val applied = WeakHashMap<View, String>()
+    private data class Applied(val path: String, val theme: Drawable, val stock: Drawable?)
+    private val applied = WeakHashMap<View, Applied>()
     private val observers = WeakHashMap<Activity, ViewTreeObserver.OnPreDrawListener>()
     private val lastScan = WeakHashMap<View, Long>()
 
-    fun install(loader: ClassLoader, contextProvider: () -> Context?) {
+    fun install(loader: ClassLoader) {
         if (installed) return
         installed = true
-        provider = contextProvider
         dataLayerInstalled = installDataLayer(loader)
         // Keep the scanner for refresh widgets outside the official contract,
         // but never let it overwrite the host's own BiliImageView content.
-        installViewFallback()
+        if (!dataLayerInstalled) installViewFallback()
         XposedBridge.log("[LiquidTab][Bilibili] refresh channel: official=$dataLayerInstalled")
     }
 
@@ -72,8 +71,7 @@ internal object BilibiliThemeRefreshHooks {
         runCatching {
             XposedBridge.hookMethod(getter, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    val context = provider() ?: return
-                    val file = loadEquipFile(context) ?: return
+                    val file = loadEquipFile() ?: return
                     param.result = file
                     if (lastLoadEquipPath != file.absolutePath) {
                         lastLoadEquipPath = file.absolutePath
@@ -117,8 +115,7 @@ internal object BilibiliThemeRefreshHooks {
         runCatching {
             XposedBridge.hookAllMethods(swipe, "i", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    val context = provider() ?: return
-                    val hasAsset = loadEquipFile(context) != null || hasHostEquip()
+                    val hasAsset = loadEquipFile() != null || hasHostEquip()
                     if (field != null) runCatching {
                         field.setInt(param.thisObject,
                             BilibiliThemeRefreshContract.styleFor(hasAsset, equip))
@@ -135,8 +132,7 @@ internal object BilibiliThemeRefreshHooks {
         runCatching {
             XposedBridge.hookAllMethods(swipe, "setStyle", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    val context = provider() ?: return
-                    if (loadEquipFile(context) == null) return
+                    if (loadEquipFile() == null) return
                     val current = param.args[0] as? Int ?: return
                     if (current == BilibiliThemeRefreshContract.DEFAULT_STYLE) param.args[0] = equip
                 }
@@ -154,15 +150,22 @@ internal object BilibiliThemeRefreshHooks {
      * deliberately independent of the host broadcast receiver, whose obfuscated
      * inner-class name may differ between client versions.
      */
-    fun refreshNow(context: Context) {
-        val setter = setStyleMethod ?: return
-        val hasAsset = loadEquipFile(context) != null || hasHostEquip()
+    fun refreshNow() {
+        val setter = setStyleMethod ?: run {
+            if (!dataLayerInstalled) observers.keys.toList().forEach { activity ->
+                activity.window?.decorView?.let(::scan)
+            }
+            return
+        }
+        val generation = BilibiliNativeSkinHooks.generation()
+        val hasAsset = loadEquipFile() != null || hasHostEquip()
         val style = BilibiliThemeRefreshContract.styleFor(hasAsset, equipStyle)
         val views = synchronized(trackedLock) { tracked.toList() }
         XposedBridge.log("[LiquidTab][Bilibili] refresh rebuild: " +
             "mounted=${views.size}, style=$style, asset=$hasAsset")
         views.forEach { view ->
             view.post {
+                if (generation != BilibiliNativeSkinHooks.generation()) return@post
                 runCatching { setter.invoke(view, style) }
                 applySearchOffset(view)
             }
@@ -179,8 +182,7 @@ internal object BilibiliThemeRefreshHooks {
         runCatching {
             XposedBridge.hookAllMethods(receiver, "onReceive", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    val context = provider() ?: return
-                    val hasAsset = loadEquipFile(context) != null
+                    val hasAsset = loadEquipFile() != null || hasHostEquip()
                     val layout = runCatching { layoutField.get(param.thisObject) }.getOrNull() ?: return
                     runCatching {
                         setStyle.invoke(layout, BilibiliThemeRefreshContract.styleFor(hasAsset, equip))
@@ -190,9 +192,10 @@ internal object BilibiliThemeRefreshHooks {
         }
     }
 
-    private fun loadEquipFile(context: Context): File? {
-        val animated = BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.LOADING)
-        val still = BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.LOADING_FRAME)
+    private fun loadEquipFile(): File? {
+        val extras = BilibiliNativeSkinHooks.extras()
+        val animated = extras[BilibiliThemeExtras.LOADING]
+        val still = extras[BilibiliThemeExtras.LOADING_FRAME]
         val uri = BilibiliThemeRefreshContract.preferredAsset(animated, still) ?: return null
         return File(BilibiliThemeRefreshContract.localPath(uri))
             .takeIf { it.isFile && it.length() > 0L }
@@ -253,7 +256,7 @@ internal object BilibiliThemeRefreshHooks {
                     val now = SystemClock.uptimeMillis()
                     if (now - (lastScan[decor] ?: 0L) > 400L) {
                         lastScan[decor] = now
-                        provider()?.let { scan(decor, it) }
+                        scan(decor)
                     }
                     true
                 }
@@ -271,23 +274,37 @@ internal object BilibiliThemeRefreshHooks {
         })
     }
 
-    private fun scan(root: View, context: Context) {
-        val animated = BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.LOADING)
-        val still = BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.LOADING_FRAME)
-        val uri = BilibiliThemeRefreshContract.preferredAsset(animated, still) ?: return
+    private fun scan(root: View) {
+        val extras = BilibiliNativeSkinHooks.extras()
+        val animated = extras[BilibiliThemeExtras.LOADING]
+        val still = extras[BilibiliThemeExtras.LOADING_FRAME]
+        val uri = BilibiliThemeRefreshContract.preferredAsset(animated, still)
+        if (uri == null && applied.isEmpty()) return
         val pending = ArrayDeque<View>()
         pending.add(root)
         while (pending.isNotEmpty()) {
             val view = pending.removeFirst()
             if (isRefreshContainer(view)) {
                 val indicator = indicatorOf(view as ViewGroup)
-                if (indicator != null && applied[indicator] != uri) {
-                    val drawable = decode(animated) ?: decode(still)
-                    if (drawable != null) {
-                        if (indicator is ImageView) indicator.setImageDrawable(drawable)
-                        else indicator.background = drawable
-                        applied[indicator] = uri
-                        if (drawable is Animatable2) drawable.start()
+                if (indicator != null) {
+                    val prior = applied[indicator]
+                    val current = if (indicator is ImageView) indicator.drawable else indicator.background
+                    if (uri == null) {
+                        applied.remove(indicator)
+                        if (prior != null && current === prior.theme) {
+                            (current as? Animatable2)?.stop()
+                            if (indicator is ImageView) indicator.setImageDrawable(prior.stock)
+                            else indicator.background = prior.stock
+                        }
+                    } else if (prior?.path != uri || current !== prior.theme) {
+                        val drawable = decode(animated) ?: decode(still)
+                        if (drawable != null) {
+                            val stock = if (prior != null && current === prior.theme) prior.stock else current
+                            if (indicator is ImageView) indicator.setImageDrawable(drawable)
+                            else indicator.background = drawable
+                            applied[indicator] = Applied(uri, drawable, stock)
+                            if (drawable is Animatable2) drawable.start()
+                        }
                     }
                 }
             }

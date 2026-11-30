@@ -54,9 +54,12 @@ internal object BilibiliSkinIndex {
         }.getOrNull()
     }.distinctBy(Entry::key).sortedByDescending(Entry::saved).take(MAX_ENTRIES).toList()
 
-    fun with(entries: List<Entry>, entry: Entry): List<Entry> =
-        (listOf(entry) + entries.filterNot { it.key == entry.key })
-            .sortedByDescending(Entry::saved).take(MAX_ENTRIES)
+    fun with(entries: List<Entry>, entry: Entry, currentKey: String? = null): List<Entry> {
+        val sorted = (listOf(entry) + entries.filterNot { it.key == entry.key }).sortedByDescending(Entry::saved)
+        val kept = sorted.take(MAX_ENTRIES)
+        val current = sorted.drop(MAX_ENTRIES).firstOrNull { it.key == currentKey } ?: return kept
+        return kept.dropLast(1) + current
+    }
 
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
     private fun dec(value: String) = URLDecoder.decode(value, "UTF-8")

@@ -10,6 +10,8 @@ import zipfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("apk")
 parser.add_argument("--aapt2", required=True)
+parser.add_argument("--native-skin", action="store_true",
+                    help="check the native Garb and View contracts independently of other page hooks")
 args = parser.parse_args()
 
 badging = subprocess.check_output([args.aapt2, "dump", "badging", args.apk], encoding="utf-8")
@@ -88,6 +90,93 @@ def inventory(data, wanted):
                         params.append(string(u32(type_offset + 4 * ti)))
                 signatures.setdefault((name, method_name), set()).add((tuple(params), result))
         found[name] = methods
+
+def check_native_skin():
+    garb = "Lcom/bilibili/lib/ui/garb/Garb;"
+    manager = "Lcom/bilibili/lib/ui/garb/GarbManager;"
+    frame = "Ltv/danmaku/bili/ui/main2/basic/BaseMainFrameFragment;"
+    home = "Ltv/danmaku/bili/ui/main2/HomeFragmentV2;"
+    following = "Lcom/bilibili/bplus/following/home/ui/FollowingHomeFragment;"
+    tab_host = "Lcom/bilibili/lib/homepage/widget/TabHost;"
+    painter = "Landroidx/compose/ui/graphics/painter/Painter;"
+    compose_converters = {"Lntk0;", "Lvgm0;"}
+    following_factories = {"Lh5g0;", "Lgmh0;"}
+    compose_observer = "Lcom/bilibili/ctc/provider/GarbObserverImpl$garbStateFlow$1$a;"
+    context = "Landroid/content/Context;"
+    classes = {garb, manager, frame, home, following, tab_host, painter, compose_observer} | compose_converters | following_factories
+    with zipfile.ZipFile(args.apk) as package:
+        for member in package.namelist():
+            if re.fullmatch(r"classes\d*\.dex", member):
+                inventory(package.read(member), classes)
+
+    def has(owner, method, params, result):
+        return (params, result) in signatures.get((owner, method), set())
+
+    def unique_method(owner, params, result):
+        candidates = [method for method in found.get(owner, ()) if has(owner, method, params, result)]
+        return candidates[0] if len(candidates) == 1 else None
+
+    resources = subprocess.check_output([args.aapt2, "dump", "resources", args.apk], encoding="utf-8")
+    resource_ids = {name: value for value, name in re.findall(r"resource (0x[0-9a-f]+) (\S+)", resources)}
+    view_ids = (
+        "main_top_layout", "tabs_layout", "tabs_shader_container", "pager",
+        "fo_app_bar", "fo_main_top_layout", "tab_host", "tab_background",
+    )
+    missing_view_ids = [name for name in view_ids if f"id/{name}" not in resource_ids]
+
+    def layout_has(name, ids, classes):
+        layout = re.search(r"layout/" + name + r"\s+\(\) \(file\) (\S+)", resources)
+        if not layout:
+            return False
+        tree = subprocess.check_output([args.aapt2, "dump", "xmltree", args.apk, "--file", layout[1]],
+                                       encoding="utf-8")
+        tree_ids = set(re.findall(r"android:id\(0x010100d0\)=@(0x[0-9a-f]+)", tree))
+        tree_classes = set(re.findall(r"^\s*E: (\S+)", tree, re.MULTILINE))
+        return all(resource_ids.get(f"id/{name}") in tree_ids for name in ids) and tree_classes.issuperset(classes)
+
+    checks = {
+        "garb_string_paths": all(has(garb, "set" + path, ("Ljava/lang/String;",), "V")
+                                 for path in ("HeadBgPath", "HeadTabBgPath", "TailBgPath")),
+        "garb_manager": has(manager, "getCurGarb", (), garb) and
+                        has(manager, "getGarbWithNightMode", (context,), garb),
+        "main_frame_skin": has(frame, "onSkinChange", (garb,), "V"),
+        "home_category_skin": has(home, "onSkinChange", (garb,), "V"),
+        "following_view_skin": has(following, "onSkinChange", (garb,), "V"),
+        "bottom_tab_host": has(tab_host, "setCurrentItem", ("I",), "V") and
+                           has(tab_host, "getCurrentItem", (), "I"),
+        "native_view_ids": not missing_view_ids,
+        "main_frame_layout": layout_has("bili_app_fragment_main", ("main_top_layout",),
+                                        ("com.bilibili.lib.homepage.widget.TabHost",)),
+        "category_layout": layout_has("bili_app_fragment_primary_multi_page",
+                                      ("tabs_layout", "tabs_shader_container", "pager"),
+                                      ("com.bilibili.lib.homepage.widget.HomePageTabContainer",
+                                       "com.bilibili.lib.homepage.widget.ChangeScrollableViewPager")),
+        "following_layout": layout_has("fragment_following_home_exhibition",
+                                       ("fo_app_bar", "fo_main_top_layout", "pager"),
+                                       ("androidx.appcompat.widget.Toolbar", "androidx.viewpager.widget.ViewPager")),
+        "bottom_navigation_layout": layout_has("bili_app_layout_tab_host", ("tab_background",), ("ImageView",)),
+    }
+    optional = {
+        "frame_header_renderer": unique_method(frame, (garb, "J"), "V"),
+        "frame_bottom_update": unique_method(frame, (garb, "Z"), "V"),
+        "following_toolbar_factory": any(has(factory, "b", (context, garb),
+                                             "Landroid/graphics/drawable/Drawable;") for factory in following_factories),
+        "compose_garb_converter": any(has(converter, "a", (garb,), "Lcom/bilibili/compose/theme/GarbInfo;")
+                                      for converter in compose_converters),
+        "compose_live_observer": has(compose_observer, "onSkinChange", (garb,), "V"),
+        "compose_painter_alpha": has(painter, "draw-x_KDEd0",
+                                     ("Landroidx/compose/ui/graphics/drawscope/DrawScope;", "J", "F",
+                                      "Landroidx/compose/ui/graphics/ColorFilter;"), "V"),
+    }
+    passed = all(checks.values())
+    print(json.dumps({"result": "PASS" if passed else "FAIL", "mode": "native-skin",
+                      "package": package_name[1], "version": version_name[1] if version_name else None,
+                      "required": checks, "optional": optional, "missing_view_ids": missing_view_ids,
+                      "runtime_verification": "not performed"}, indent=2))
+    return 0 if passed else 1
+
+if args.native_skin:
+    raise SystemExit(check_native_skin())
 
 with zipfile.ZipFile(args.apk) as package:
     for member in package.namelist():

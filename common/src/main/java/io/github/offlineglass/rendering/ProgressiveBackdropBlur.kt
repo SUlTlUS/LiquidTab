@@ -70,12 +70,17 @@ internal class ProgressiveBackdropBlur(
     private val sampleRootPosition = IntArray(2)
     private val visibleRect = Rect()
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+    /** Invalidate recorded decoration when its content changes on the same View. */
+    var contentRevision: Long = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var skin: View? = null
         set(value) { if (field !== value || value?.isDirty == true) { field = value; invalidate() } }
-    var skinArtwork: android.graphics.Bitmap? = null
-        set(value) { if (field !== value) { field = value; invalidate() } }
-    private val skinArtworkPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val skinArtworkBounds = android.graphics.RectF()
+    var skinViewAlpha = 1f
+        set(value) { if (field != value) { field = value; invalidate() } }
     var skinWindowOrigin: Point? = null
         set(value) { if (field != value) { field = value; invalidate() } }
     private var displayedSkinAlpha = 96f
@@ -90,7 +95,7 @@ internal class ProgressiveBackdropBlur(
             if (field == next) return
             field = next
             skinAnimator.cancel()
-            if ((skin == null && skinArtwork == null) || !isAttachedToWindow) displayedSkinAlpha = next.toFloat()
+            if (skin == null || !isAttachedToWindow) displayedSkinAlpha = next.toFloat()
             else { skinAnimator.setFloatValues(displayedSkinAlpha, next.toFloat()); skinAnimator.start() }
             invalidate()
         }
@@ -231,11 +236,13 @@ internal class ProgressiveBackdropBlur(
             context.contentResolver.registerContentObserver(Settings.System.getUriFor("system_material_blur_enable"), false, observer)
             context.contentResolver.registerContentObserver(Settings.Global.getUriFor("disable_window_blurs"), false, observer)
         } catch (error: Exception) { report("fallback: observer ${error.javaClass.simpleName}") }
+        cachedProperties?.let { properties = it }
         if (properties == null && !propertyProbePending) {
             propertyProbePending = true
             Thread({
                 val values = listOf("ro.build.version.oplusrom", "ro.build.version.opporom", "persist.sys.oplus.anim_level")
                     .associateWith { key -> readProperty(key) }
+                cachedProperties = values
                 main.post {
                     propertyProbePending = false
                     properties = values
@@ -248,10 +255,14 @@ internal class ProgressiveBackdropBlur(
 
     private fun refresh() {
         if (!isAttachedToWindow) return
-        val props = properties
-        val rom = props?.get("ro.build.version.oplusrom").orEmpty().ifEmpty { props?.get("ro.build.version.opporom").orEmpty() }
-        val supported = Regex("^(?:ColorOS\\s*)?[vV]?17(?:\\.|$)", RegexOption.IGNORE_CASE).containsMatchIn(rom)
-        if (settingsDirty && props != null) {
+        val props = properties ?: run {
+            clearNative()
+            if (effectView.background != null) effectView.background = null
+            return
+        }
+        val rom = props["ro.build.version.oplusrom"].orEmpty().ifEmpty { props["ro.build.version.opporom"].orEmpty() }
+        val supported = COLOROS_17_REGEX.containsMatchIn(rom)
+        if (settingsDirty) {
             settingsEnabled = runCatching {
                 Settings.System.getInt(context.contentResolver, "system_material_blur_enable", 0) == 1 &&
                     Settings.Global.getInt(context.contentResolver, "disable_window_blurs", 0) == 0
@@ -259,11 +270,11 @@ internal class ProgressiveBackdropBlur(
             settingsDirty = false
         }
         val enabled = strength > 0f && allowNative && settingsEnabled &&
-            props?.get("persist.sys.oplus.anim_level")?.trim()?.toIntOrNull() in 1..2
-        if (props == null || !supported || !enabled || failed) {
+            props["persist.sys.oplus.anim_level"]?.trim()?.toIntOrNull() in 1..2
+        if (!supported || !enabled || failed) {
             clearNative()
             if (effectView.background != null) effectView.background = null
-            if (props != null) report("fallback: rom=$rom enabled=$enabled failed=$failed")
+            report("fallback: rom=$rom enabled=$enabled failed=$failed")
             return
         }
         try {
@@ -318,7 +329,7 @@ internal class ProgressiveBackdropBlur(
         val sourceWidth: Int, val sourceHeight: Int, val sourceScrollX: Int, val sourceScrollY: Int,
         val sourceDirty: Boolean, val blurTop: Int, val blurHeight: Int,
         val sampleOffsetY: Int, val skin: View?, val skinX: Int, val skinY: Int,
-        val skinWidth: Int, val skinHeight: Int, val skinAlpha: Int, val skinArtwork: android.graphics.Bitmap?,
+        val skinWidth: Int, val skinHeight: Int, val skinAlpha: Int, val contentRevision: Long,
     )
 
     /**
@@ -333,7 +344,7 @@ internal class ProgressiveBackdropBlur(
         val visibleContentMode = sampleVisibleContentOnly
         val sceneNode = if (visibleContentMode) null else scene?.let(::displayList)
         val decoration = visibleSkin()
-        if ((if (visibleContentMode) scene == null else sceneNode == null) && decoration == null && skinArtwork == null) return null
+        if ((if (visibleContentMode) scene == null else sceneNode == null) && decoration == null) return null
         getLocationInWindow(position)
         var sceneX = 0f
         var sceneY = 0f
@@ -357,7 +368,7 @@ internal class ProgressiveBackdropBlur(
             blurTop, blurHeight, if (visibleContentMode) sampleContentOffsetY else 0, decoration,
             if (decoration == null) 0 else sourcePosition[0] - position[0],
             if (decoration == null) 0 else sourcePosition[1] - position[1],
-            decoration?.width ?: 0, decoration?.height ?: 0, displayedSkinAlpha.toInt(), skinArtwork)
+            decoration?.width ?: 0, decoration?.height ?: 0, projectedSkinAlpha(), contentRevision)
         val composite = sampledNode ?: RenderNode("LiquidTabProgressiveSample").also { sampledNode = it }
         val geometryChanged = key != sampleKey
         if (!refresh && !geometryChanged && composite.hasDisplayList() && decoration?.isDirty != true) return composite
@@ -499,16 +510,11 @@ internal class ProgressiveBackdropBlur(
 
     private fun drawSkin(canvas: Canvas, clipToBand: Boolean) {
         if (width <= 0 || height <= 0) return
-        if (skinArtwork != null) {
-            val viewportBottom = if (blurHeight > 0) (blurTop + blurHeight).coerceIn(0, height) else height
-            drawRecordedSkin(canvas, width, viewportBottom)
-            return
-        }
         val decoration = visibleSkin() ?: return
         resolveSkinPosition(decoration)
         getLocationInWindow(position)
         val skinY = sourcePosition[1] - position[1]
-        val save = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), displayedSkinAlpha.toInt())
+        val save = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), projectedSkinAlpha())
         try {
             if (clipSkinToViewport && blurHeight > 0) {
                 // On-screen draws start at the band so an overlay above the
@@ -535,23 +541,8 @@ internal class ProgressiveBackdropBlur(
         } finally { canvas.restoreToCount(save) }
     }
 
-    /** Draw the imported artwork in the same viewport coordinates as the blur. */
-    fun drawRecordedSkin(canvas: Canvas, width: Int, height: Int) {
-        val artwork = skinArtwork ?: return
-        val artworkHeight = width.toFloat() / artwork.width * artwork.height
-        val bottom = minOf(height.toFloat(), artworkHeight)
-        if (bottom <= 0f) return
-        val save = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), bottom, displayedSkinAlpha.toInt())
-        try {
-            // The window width fixes the scale. The moving blur band only clips the bitmap.
-            canvas.clipRect(0f, 0f, width.toFloat(), bottom)
-            skinArtworkBounds.set(0f, 0f, width.toFloat(), artworkHeight)
-            canvas.drawBitmap(artwork, null, skinArtworkBounds, skinArtworkPaint)
-            val fade = (24f * resources.displayMetrics.density).coerceAtMost(bottom)
-            setMask(bottom - fade, bottom)
-            canvas.drawRect(0f, 0f, width.toFloat(), bottom, mask)
-        } finally { canvas.restoreToCount(save) }
-    }
+    private fun projectedSkinAlpha(): Int =
+        (displayedSkinAlpha * skinViewAlpha.coerceIn(0f, 1f)).toInt()
 
     private fun drawFallback(canvas: Canvas) {
         if (strength <= 0f) return
@@ -741,5 +732,10 @@ internal class ProgressiveBackdropBlur(
         return try {
             if (process.waitFor(200, TimeUnit.MILLISECONDS)) process.inputStream.bufferedReader().use { it.readText().trim() } else ""
         } catch (_: Exception) { "" } finally { process.destroy() }
+    }
+
+    companion object {
+        private val COLOROS_17_REGEX = Regex("^(?:ColorOS\\s*)?[vV]?17(?:\\.|$)", RegexOption.IGNORE_CASE)
+        @Volatile private var cachedProperties: Map<String, String>? = null
     }
 }

@@ -21,9 +21,10 @@ private typealias Signal = TargetHookSignal
 object TargetHooks {
 
 
-    fun install(lpparam: XC_LoadPackage.LoadPackageParam, spec: TargetSpec) {
+    fun install(lpparam: XC_LoadPackage.LoadPackageParam, spec: TargetSpec, navigationEnabled: Boolean) {
         val adapter = TargetAdapterRegistry.forSpec(spec)
         adapter?.installHooks(lpparam, spec)
+        if (!navigationEnabled) return
         // Do not force DeviceTabV4ViewModel.loadDevice(false) on return. That
         // rebuild resets the outer device list scroll position and moves the
         // still-present "More settings" row back behind the floating bar. The

@@ -41,7 +41,7 @@ class HookEntry : IXposedHookLoadPackage, de.robv.android.xposed.IXposedHookZygo
                     )
                     return
                 }
-                installEnabledHooks(lpparam, spec)
+                installEnabledHooks(lpparam, spec, config.pageHooks.bottomBar)
                 android.util.Log.i("LiquidTabInject", "INSTALLED pkg=${spec.packageName}")
             }
         })
@@ -50,16 +50,18 @@ class HookEntry : IXposedHookLoadPackage, de.robv.android.xposed.IXposedHookZygo
     private fun installEnabledHooks(
         lpparam: XC_LoadPackage.LoadPackageParam,
         spec: io.github.offlineglass.targets.TargetSpec,
+        navigationEnabled: Boolean,
     ) {
         runCatching {
             val adapter = TargetAdapterRegistry.forSpec(spec)
             ViewportGlassContent.enableHooks()
-            TargetHooks.install(lpparam, spec)
+            TargetHooks.install(lpparam, spec, navigationEnabled)
             XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val activity = param.thisObject as? Activity ?: return
                     if (spec.covers(activity.packageName)) {
                         AppMasterSwitchReceiver.ensureRegistered(activity, spec.packageName)
+                        if (!navigationEnabled) return
                         if (adapter?.isBlockingOverlayActivity(activity) == true) {
                             GlassInstaller.setAdapterBlockingOverlayVisible(activity.packageName, true)
                         }
@@ -67,6 +69,18 @@ class HookEntry : IXposedHookLoadPackage, de.robv.android.xposed.IXposedHookZygo
                     }
                 }
             })
+            // Page glass still observes touch when the bottom bar is native.
+            XposedBridge.hookAllMethods(Activity::class.java, "dispatchTouchEvent", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val activity = param.thisObject as? Activity ?: return
+                    val event = param.args.firstOrNull() as? MotionEvent ?: return
+                    ViewportGlassTouches.observe(activity.window.decorView, event)
+                    if (navigationEnabled && adapter?.observeWindowTouches == true) {
+                        GlassInstaller.notifyWindowTouch(activity, event)
+                    }
+                }
+            })
+            if (!navigationEnabled) return
             XposedBridge.hookAllMethods(Activity::class.java, "onStop", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val activity = param.thisObject as? Activity ?: return
@@ -85,17 +99,6 @@ class HookEntry : IXposedHookLoadPackage, de.robv.android.xposed.IXposedHookZygo
                     }
                 }
             })
-            // Adapter-owned window gesture observation without replacing target listeners.
-            run {
-                XposedBridge.hookAllMethods(Activity::class.java, "dispatchTouchEvent", object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val activity = param.thisObject as? Activity ?: return
-                        val event = param.args.firstOrNull() as? MotionEvent ?: return
-                        ViewportGlassTouches.observe(activity.window.decorView, event)
-                        if (adapter?.observeWindowTouches == true) GlassInstaller.notifyWindowTouch(activity, event)
-                    }
-                })
-            }
             // Hook Activity.finish() — intercept back-from-video on the main
             // tab activity only, so sub-activities (post detail, etc.) can
             // finish normally.

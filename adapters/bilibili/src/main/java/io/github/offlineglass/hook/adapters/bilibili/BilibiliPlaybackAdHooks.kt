@@ -49,6 +49,7 @@ internal object BilibiliPlaybackAdHooks {
         })
         XposedBridge.hookAllMethods(View::class.java, "setVisibility", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                if (hidden.isEmpty()) return
                 val state = hidden[param.thisObject as? View ?: return] ?: return
                 state.native = param.args.firstOrNull() as? Int ?: return
                 param.args[0] = View.GONE

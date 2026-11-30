@@ -208,6 +208,8 @@ internal class NeteasePageTopBars(activity: Activity) {
     }
 
     private class ActionGlass(val target: View, val buttons: List<View>) : Drawable(), Drawable.Callback {
+        private val origin = IntArray(2)
+        private val location = IntArray(2)
         private val fusion: NativeGlassFusion = NativeGlassFusion(target) { surfaces.mapNotNull { it.fusionBody() } }
         private val surfaces: List<NativeViewportGlass> = buttons.map { NativeViewportGlass(target).apply {
             useOriginalSketchMotion = true
@@ -220,10 +222,10 @@ internal class NeteasePageTopBars(activity: Activity) {
             fusion.update(config, dark, source, base ?: if (dark) 0xFF18191B.toInt() else -1)
         }
         override fun draw(canvas: Canvas) {
-            val origin = IntArray(2).also(target::getLocationInWindow)
+            target.getLocationInWindow(origin)
             val d = density(target)
             val boxes = buttons.filter { it.isAttachedToWindow && it.isShown }.map { button ->
-                val location = IntArray(2).also(button::getLocationInWindow)
+                button.getLocationInWindow(location)
                 val height = (44f * d).roundToInt()
                 val width = if (button is TextView) (button.width + 16f * d).roundToInt().coerceAtLeast(height) else height
                 val x = location[0] - origin[0] + button.width / 2

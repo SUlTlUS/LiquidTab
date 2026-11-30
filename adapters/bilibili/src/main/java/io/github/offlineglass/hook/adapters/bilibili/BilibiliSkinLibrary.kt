@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterOutputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -15,7 +16,7 @@ import java.util.zip.ZipOutputStream
  * Offline store of downloaded Bilibili theme skins. Each version keeps its own
  * archive, artwork and cover, so the "downloaded" page can re-apply a skin
  * without another network request. Everything lives in the host app's
- * no-backup files directory, matching the current-skin archive.
+ * no-backup files directory. A separate atomic pointer selects an archive.
  */
 internal object BilibiliSkinLibrary {
     /** Stored covers are always thumbnails; the original poster may be several MB. */
@@ -88,11 +89,13 @@ internal object BilibiliSkinLibrary {
         }
         val entry = BilibiliSkinIndex.Entry(key, group.take(200), name.take(200),
             cover.take(500), System.currentTimeMillis())
-        val kept = BilibiliSkinIndex.with(entries(context), entry)
+        val selected = current(context)
+        val kept = BilibiliSkinIndex.with(entries(context), entry, selected)
         writeIndex(folder, kept)
         val live = kept.map { it.key }.toSet()
         folder.listFiles()?.forEach { file ->
-            if (file.name.endsWith(".zip") && file.name.removeSuffix(".zip") !in live) file.delete()
+            val archivedKey = file.name.removeSuffix(".zip")
+            if (file.name.endsWith(".zip") && archivedKey != selected && archivedKey !in live) file.delete()
         }
         return key
     }
@@ -179,37 +182,51 @@ internal object BilibiliSkinLibrary {
     }
 
     @Synchronized
-    fun remove(context: Context, key: String) {
-        archive(context, key).delete()
+    fun remove(context: Context, key: String): Boolean {
+        val selected = current(context) == key
+        val archive = archive(context, key)
+        if (selected) setCurrent(context, null)
+        check(!archive.exists() || archive.delete()) { "无法移除皮肤" }
         val folder = folder(context)
         writeIndex(folder, entries(context).filterNot { it.key == key })
-        if (current(context) == key) setCurrent(context, null)
+        return selected
     }
 
-    @Synchronized
+    // Read the committed file directly. AtomicFile.openRead can remove a pending .new file
+    // while another class loader is writing the next selection.
     fun current(context: Context): String? = runCatching {
-        AtomicFile(File(folder(context), CURRENT)).openRead().bufferedReader(Charsets.UTF_8).use {
+        File(folder(context), CURRENT).bufferedReader(Charsets.UTF_8).use {
             it.readLine()?.trim()?.takeIf(BilibiliSkinIndex::validKey)
         }
     }.getOrNull()
 
     @Synchronized
-    fun setCurrent(context: Context, key: String?) {
-        if (key != null) require(BilibiliSkinIndex.validKey(key)) { "无效的皮肤记录" }
-        val folder = folder(context).apply { if (key != null) mkdirs() }
-        val file = AtomicFile(File(folder, CURRENT))
-        if (key == null) {
-            file.delete()
-        } else {
-            val output = file.startWrite()
-            try {
-                output.write(key.toByteArray(Charsets.UTF_8))
-                file.finishWrite(output)
-            } catch (failure: Throwable) {
-                file.failWrite(output)
-                throw failure
+    fun currentName(context: Context): String? {
+        val key = current(context) ?: return null
+        return runCatching {
+            ZipFile(archive(context, key)).use { zip ->
+                zip.getEntry(NAME)?.let { entry ->
+                    zip.getInputStream(entry).use { BilibiliLocalSkin.readBounded(it, 800).toString(Charsets.UTF_8) }
+                }
             }
+        }.getOrNull() ?: entries(context).firstOrNull { it.key == key }?.name ?: "本地皮肤"
+    }
+
+    @Synchronized
+    fun setCurrent(context: Context, key: String?) {
+        if (key != null) require(archive(context, key).isFile) { "无效的皮肤记录" }
+        val folder = folder(context).apply { mkdirs() }
+        val file = AtomicFile(File(folder, CURRENT))
+        val contents = key.orEmpty().toByteArray(Charsets.UTF_8)
+        val output = file.startWrite()
+        try {
+            output.write(contents)
+        } catch (failure: Throwable) {
+            file.failWrite(output)
+            throw failure
         }
+        file.finishWrite(output)
+        check(file.baseFile.readBytes().contentEquals(contents)) { "无法更新当前皮肤" }
     }
 
     fun hasImage(bytes: ByteArray): Boolean {

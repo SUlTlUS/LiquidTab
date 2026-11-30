@@ -106,6 +106,7 @@ internal object BilibiliTopBarIconContrast {
                 layers[param] = canvas to save
             }
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (layers.isEmpty()) return
                 layers.remove(param)?.let { (canvas, save) -> canvas.restoreToCount(save) }
             }
         })
@@ -206,6 +207,7 @@ internal object BilibiliTopBarIconContrast {
                 }
             }
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (previous.isEmpty()) return
                 previous.remove(param)?.let { if (it == 0) vectorDepth.remove() else vectorDepth.set(it) }
             }
         })
@@ -228,6 +230,7 @@ internal object BilibiliTopBarIconContrast {
                 if (color != paint.color) paint.color = color
             }
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (saved.isEmpty()) return
                 saved.remove(param)?.let { it.paint.color = it.color; it.paint.colorFilter = it.filter }
             }
         }

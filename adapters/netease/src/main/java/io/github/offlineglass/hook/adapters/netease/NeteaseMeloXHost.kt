@@ -116,6 +116,7 @@ internal class NeteaseMeloXHost(
     private val overlay: ComposeView
     private val changedRules = mutableListOf<Pair<View, IntArray>>()
     private val nativeOrigin = IntArray(2)
+    private val hitRect = Rect()
     private val backdrop = object : Backdrop {
         override val isCoordinatesDependent = true
         override fun DrawScope.drawBackdrop(
@@ -362,8 +363,7 @@ internal class NeteaseMeloXHost(
                 scrollTarget = null
                 val x = event.rawX.toInt()
                 val y = event.rawY.toInt()
-                val chrome = Rect()
-                if (overlay.getGlobalVisibleRect(chrome) && chrome.contains(x, y)) return
+                if (overlay.getGlobalVisibleRect(hitRect) && hitRect.contains(x, y)) return
                 val target = scrollableAt(native, x, y) ?: return
                 scrollTarget = WeakReference(target)
                 scrollGesture.begin(event.rawX, event.rawY)
@@ -394,13 +394,12 @@ internal class NeteaseMeloXHost(
      */
     private fun scrollableAt(view: View, x: Int, y: Int): View? {
         if (!view.isShown || view.alpha == 0f) return null
-        val rect = Rect()
-        if (!view.getGlobalVisibleRect(rect) || !rect.contains(x, y)) return null
+        if (!view.getGlobalVisibleRect(hitRect) || !hitRect.contains(x, y)) return null
         if (view is ViewGroup) {
             for (index in view.childCount - 1 downTo 0) {
                 val child = view.getChildAt(index)
                 if (!child.isShown || child.alpha == 0f) continue
-                if (!child.getGlobalVisibleRect(rect) || !rect.contains(x, y)) continue
+                if (!child.getGlobalVisibleRect(hitRect) || !hitRect.contains(x, y)) continue
                 // Decorative image/skin siblings do not intercept native input.
                 // A clickable foreground control does, unless a scrollable parent owns it.
                 scrollableAt(child, x, y)?.let { return it }

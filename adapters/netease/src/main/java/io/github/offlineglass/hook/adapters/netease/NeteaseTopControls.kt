@@ -38,6 +38,8 @@ internal class NeteaseTopControls(private val title: View) {
     private var insetApplied = false
     private val nativeState = ArrayList<Pair<Field, Any?>>()
     private var applyNativeMode: Method? = null
+    private val positionScratch = IntArray(2)
+    private val scrollOriginScratch = IntArray(2)
 
     private fun find(name: String): View? = title.findViewById(
         title.resources.getIdentifier(name, "id", title.context.packageName))
@@ -121,11 +123,10 @@ internal class NeteaseTopControls(private val title: View) {
         val inkLeft = labels.minOf { localLeft(it) }
         val inkRight = labels.maxOf { localLeft(it) + it.width }
         if (inkRight <= inkLeft) return
-        val origin = IntArray(2).also(title::getLocationInWindow)
         fun center(view: View?): Float? {
             view ?: return null
-            val position = IntArray(2).also(view::getLocationInWindow)
-            return position[0] + view.width / 2f
+            view.getLocationInWindow(positionScratch)
+            return positionScratch[0] + view.width / 2f
         }
         val left = center(find("menu_icon_container")) ?: return
         val right = center(find("iv_custom_theme_icon")) ?: return
@@ -134,8 +135,8 @@ internal class NeteaseTopControls(private val title: View) {
         val start = left + diameter / 2f + inset
         val end = right - diameter / 2f - inset
         val scale = ((end - start) / (inkRight - inkLeft)).coerceIn(.7f, 1f)
-        val scrollOrigin = IntArray(2).also(scroll::getLocationInWindow)
-        val nativeLeft = scrollOrigin[0] + strip.left - scroll.scrollX
+        scroll.getLocationInWindow(scrollOriginScratch)
+        val nativeLeft = scrollOriginScratch[0] + strip.left - scroll.scrollX
         val projectedCenter = nativeLeft + strip.pivotX + ((inkLeft + inkRight) / 2f - strip.pivotX) * scale
         val original = remember(strip)
         strip.scaleX = original.scaleX * scale

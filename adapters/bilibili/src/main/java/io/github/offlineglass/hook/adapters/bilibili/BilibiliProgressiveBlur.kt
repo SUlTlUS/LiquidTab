@@ -15,6 +15,7 @@ internal fun BilibiliProgressiveBlur.sampleForGlass(
     sampleBackdrop(refresh, minimumHeight) else null
 
 internal fun BilibiliProgressiveBlur.applyTopBlurConfig(config: SearchBlurConfig, dark: Boolean) {
+    contentRevision = BilibiliNativeSkinHooks.generation()
     val sketch = config.mode == SearchBlurMode.SKETCH
     setStrength(config.strength)
     allowNative = !sketch

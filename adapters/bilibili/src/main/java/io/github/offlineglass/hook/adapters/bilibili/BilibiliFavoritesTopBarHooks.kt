@@ -672,8 +672,6 @@ internal object BilibiliFavoritesTopBarHooks {
                 blur.setBlurViewport(0, blurHeight)
                 blur.excludedSampleRoots = setOfNotNull(shell, visibleRow)
                 blur.applyTopBlurConfig(config.searchBlur, dark)
-                BilibiliLocalSkin.request(decor)
-                blur.skinArtwork = if (dark) null else BilibiliLocalSkin.artwork?.tabHeader
                 val backdropSource = visibleLowerPager?.takeIf { it.isAttachedToWindow } ?: pager
                 blur.update(dark, backdropSource)
 

@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.res.Configuration
 import android.os.Bundle
-import android.view.ViewGroup
 import androidx.compose.runtime.mutableStateMapOf
 
 /** Sketch-style, staged part switches. Closing the page never saves changes. */
@@ -40,8 +39,7 @@ internal class BilibiliThemePartsPage(
         }
         val root = sketch.view
         setContentView(root)
-        window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        window?.setDecorFitsSystemWindows(false)
+        configureThemeWindow()
         root.requestApplyInsets()
     }
 

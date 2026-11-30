@@ -1436,11 +1436,6 @@ internal class BilibiliSearchPage(private val activity: Activity) :
         if (kotlin.math.abs(blurPosition[1]) > 1) blur.translationY -= blurPosition[1].toFloat()
         blur.setBlurViewport(0, height)
         blur.excludedSampleRoots = listOfNotNull(row, category, filterBar).toSet()
-        // Light mode mirrors the home page's recorded artwork: the shallow
-        // head_tab_bg strip is drawn over the progressive blur band. Dark mode
-        // keeps the neutral glass so the artwork does not wash out the controls.
-        BilibiliLocalSkin.request(root)
-        blur.skinArtwork = if (dark) null else BilibiliLocalSkin.artwork?.tabHeader
         blur.update(dark, source)
         backdropSource = source
         backdropChanged = true

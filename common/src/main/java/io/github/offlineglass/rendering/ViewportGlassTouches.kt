@@ -29,11 +29,12 @@ internal object ViewportGlassTouches {
     fun unregister(glass: NativeViewportGlass) { surfaces.remove(glass) }
 
     fun observe(root: View, event: MotionEvent) {
+        if (surfaces.isEmpty()) return
         val stamp = EventStamp(event.downTime, event.eventTimeNanos,
             event.action, event.pointerCount, event.rawX, event.rawY)
         if (lastEvent?.get() === event && lastRoot?.get() === root && lastStamp == stamp) return
-        lastEvent = WeakReference(event)
-        lastRoot = WeakReference(root)
+        if (lastEvent?.get() !== event) lastEvent = WeakReference(event)
+        if (lastRoot?.get() !== root) lastRoot = WeakReference(root)
         lastStamp = stamp
         surfaces.keys.toList().forEach { it.observeTouch(root, event) }
     }

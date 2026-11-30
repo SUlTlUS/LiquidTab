@@ -116,14 +116,14 @@ internal object BilibiliThemePlayIconHooks {
             methods.forEach { (method, asset) ->
                 hooks += XposedBridge.hookMethod(method, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        val context = provider() ?: return
-                        val middle = BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.PLAY_MIDDLE)
-                            ?: BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.PLAY_PREVIEW)
+                        val extras = BilibiliNativeSkinHooks.extras()
+                        val middle = extras[BilibiliThemeExtras.PLAY_MIDDLE]
+                            ?: extras[BilibiliThemeExtras.PLAY_PREVIEW]
                             ?: return
                         param.result = when (asset) {
                             null -> ""
                             BilibiliThemeExtras.PLAY_MIDDLE -> middle
-                            else -> BilibiliSkinExtrasStore.currentUri(context, asset) ?: middle
+                            else -> extras[asset] ?: middle
                         }
                     }
                 })
@@ -234,16 +234,15 @@ internal object BilibiliThemePlayIconHooks {
     }.getOrDefault("")
 
     private fun createThumbDrawable(context: Context): Drawable? {
-        val key = listOf(
-            BilibiliThemeExtras.PLAY_MIDDLE,
-            BilibiliThemeExtras.PLAY_PREVIEW,
-            BilibiliThemeExtras.PLAY_LEFT,
-        ).mapNotNull { BilibiliSkinExtrasStore.currentUri(context, it) }.joinToString("|")
-        if (key.isEmpty()) return null
+        val extras = BilibiliNativeSkinHooks.extras()
+        val middle = extras[BilibiliThemeExtras.PLAY_MIDDLE]
+        val preview = extras[BilibiliThemeExtras.PLAY_PREVIEW]
+        val left = extras[BilibiliThemeExtras.PLAY_LEFT]
+        if (middle == null && preview == null) return null
+        val key = listOf(middle, preview, left).joinToString("|")
         if (cachedKey != key || cachedNormal == null) {
-            val rawNormal = bitmap(context, BilibiliThemeExtras.PLAY_MIDDLE)
-                ?: bitmap(context, BilibiliThemeExtras.PLAY_PREVIEW) ?: return null
-            val rawDragged = bitmap(context, BilibiliThemeExtras.PLAY_LEFT)
+            val rawNormal = bitmap(middle) ?: bitmap(preview) ?: return null
+            val rawDragged = bitmap(left)
             val size = (28 * context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
             cachedNormal = Bitmap.createScaledBitmap(rawNormal, size, size, true)
             cachedDragged = rawDragged?.let { Bitmap.createScaledBitmap(it, size, size, true) }
@@ -264,8 +263,8 @@ internal object BilibiliThemePlayIconHooks {
         return result
     }
 
-    private fun bitmap(context: Context, asset: String): Bitmap? {
-        val uri = BilibiliSkinExtrasStore.currentUri(context, asset) ?: return null
+    private fun bitmap(uri: String?): Bitmap? {
+        if (uri == null) return null
         return runCatching { BitmapFactory.decodeFile(uri.removePrefix("file://")) }.getOrNull()
     }
 

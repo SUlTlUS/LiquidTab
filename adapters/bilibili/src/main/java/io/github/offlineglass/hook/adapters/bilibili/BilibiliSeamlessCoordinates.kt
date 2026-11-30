@@ -100,6 +100,7 @@ internal object BilibiliSeamlessCoordinates {
     }
 
     fun refresh(root: View) {
+        if (positions.isEmpty()) return
         val states = synchronized(positions) { positions.values.toList() }
         states.forEach { state ->
             val view = state.view.get()

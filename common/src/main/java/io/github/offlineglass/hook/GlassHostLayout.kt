@@ -570,13 +570,13 @@ class GlassHostLayout(
             canvas.scale(scale, scale)
             canvas.clipRect(0, 0, slot.width, slot.height)
             if (snapshot != null && source.width > 0 && source.height > 0) {
-                val sourceOrigin = IntArray(2).also(source::getLocationInWindow)
-                val slotOrigin = IntArray(2).also(slot::getLocationInWindow)
-                canvas.translate((sourceOrigin[0] - slotOrigin[0]).toFloat(),
-                    (sourceOrigin[1] - slotOrigin[1]).toFloat())
+                source.getLocationInWindow(sceneContentLocation)
+                slot.getLocationInWindow(sceneChildLocation)
+                canvas.translate((sceneContentLocation[0] - sceneChildLocation[0]).toFloat(),
+                    (sceneContentLocation[1] - sceneChildLocation[1]).toFloat())
                 // Reuse the app-owned capture (skin strip excluded, native night labels retained).
-                canvas.drawBitmap(snapshot, null,
-                    RectF(0f, 0f, source.width.toFloat(), source.height.toFloat()), navigationPaint)
+                expandedBackdropRect.set(0f, 0f, source.width.toFloat(), source.height.toFloat())
+                canvas.drawBitmap(snapshot, null, expandedBackdropRect, navigationPaint)
             } else {
                 // Keep the complete live subtree until the first stable native capture is ready.
                 slot.draw(canvas)
@@ -604,8 +604,8 @@ class GlassHostLayout(
         try {
             // Both retained scenes and sampled bitmaps include the optical overflow.
             canvas.translate(-padding.toFloat(), -padding.toFloat())
-            drawBackdropContent(canvas, RectF(0f, 0f,
-                (width + padding * 2).toFloat(), (height + padding * 2).toFloat()))
+            expandedBackdropRect.set(0f, 0f, (width + padding * 2).toFloat(), (height + padding * 2).toFloat())
+            drawBackdropContent(canvas, expandedBackdropRect)
         } finally { canvas.restoreToCount(save) }
     }
 

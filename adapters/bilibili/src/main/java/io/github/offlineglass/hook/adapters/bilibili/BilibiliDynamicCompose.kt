@@ -28,6 +28,10 @@ internal object BilibiliDynamicCompose {
     private data class HeaderDraw(val width: Float, val height: Float)
     private var localView: Any? = null
 
+    fun onSkinChanged() {
+        states.keys.toList().forEach { it.postInvalidateOnAnimation() }
+    }
+
     fun install(loader: ClassLoader) {
         val hooks = mutableListOf<XC_MethodHook.Unhook>()
         runCatching {
@@ -137,17 +141,30 @@ internal object BilibiliDynamicCompose {
                     state.attachHeader()
                 }
             })
-            val painters = XposedHelpers.findClass("androidx.compose.ui.graphics.painter.Painter", loader)
-            hooks += XposedBridge.hookAllMethods(painters, "draw-x_KDEd0", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val frame = drawingHeader.get() ?: return
-                    val size = param.args.getOrNull(1) as? Long ?: return
-                    val width = Float.fromBits((size ushr 32).toInt())
-                    val height = Float.fromBits(size.toInt())
-                    // Only the match-parent skin image, never native icons.
-                    if (width >= frame.width - 1f && height >= frame.height - 1f) param.setResult(null)
-                }
-            })
+            val painterDraw = runCatching {
+                XposedHelpers.findClass("androidx.compose.ui.graphics.painter.Painter", loader)
+                    .declaredMethods.singleOrNull { method ->
+                        val types = method.parameterTypes
+                        method.name == "draw-x_KDEd0" && method.returnType == Void.TYPE && types.size == 4 &&
+                            types[0].name == "androidx.compose.ui.graphics.drawscope.DrawScope" &&
+                            types[1] == Long::class.javaPrimitiveType && types[2] == Float::class.javaPrimitiveType &&
+                            types[3].name == "androidx.compose.ui.graphics.ColorFilter"
+                    }
+            }.getOrNull()
+            if (painterDraw != null) {
+                hooks += XposedBridge.hookMethod(painterDraw, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val frame = drawingHeader.get() ?: return
+                        val size = param.args[1] as Long
+                        val width = Float.fromBits((size ushr 32).toInt())
+                        val height = Float.fromBits(size.toInt())
+                        if (frame.width <= 0f || frame.height <= 0f ||
+                            !(width >= frame.width - 1f && height >= frame.height - 1f)) return
+                        // Use the native painter's alpha so glass remains visible beneath the match-parent skin.
+                        param.args[2] = (param.args[2] as Float) * (96f / 255f)
+                    }
+                })
+            }
         }.onFailure {
             hooks.forEach { hook -> hook.unhook() }
             android.util.Log.w("LiquidTabTopBar", "CMP dynamic contract unavailable", it)
@@ -209,7 +226,7 @@ internal object BilibiliDynamicCompose {
         private var recordedWidth = 0
         private var recordedHeight = 0
         private var recordedHeaderHeight = 0
-        private var recordedArtwork: android.graphics.Bitmap? = null
+        private var recordedSkinGeneration = -1L
         private val canvasMatrix = android.graphics.Matrix()
         private val canvasMatrixValues = FloatArray(9)
         var hasHeader = false
@@ -259,16 +276,14 @@ internal object BilibiliDynamicCompose {
                 BilibiliComposeInsets.requestContentMeasure(view)
             }
             if (!enabled || !view.isShown || view.width <= 0 || view.height <= 0) return
-            val artwork = BilibiliLocalSkin.artwork?.header
-            blur?.skinArtwork = artwork
             dark = when (config.themeMode) {
                 GlassConfig.THEME_LIGHT -> false
                 GlassConfig.THEME_DARK -> true
                 else -> view.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
             }
-            if (recording.hasDisplayList() && !view.isDirty && recordedConfig == config && recordedDark == dark &&
-                recordedWidth == view.width && recordedHeight == view.height && recordedHeaderHeight == headerHeight &&
-                recordedArtwork === artwork) return
+            val skinGeneration = BilibiliNativeSkinHooks.generation()
+            if (recordedSkinGeneration == skinGeneration && recording.hasDisplayList() && !view.isDirty && recordedConfig == config && recordedDark == dark &&
+                recordedWidth == view.width && recordedHeight == view.height && recordedHeaderHeight == headerHeight) return
             blur?.applyTopBlurConfig(config.searchBlur, dark)
             runCatching {
                 recording.setPosition(0, 0, view.width, view.height)
@@ -278,13 +293,12 @@ internal object BilibiliDynamicCompose {
                 val bandHeight = headerHeight.coerceAtMost(view.height)
                 val blurredBackdrop = blur
                 val sample = if (config.backdropCapture && !config.solidBarEnabled &&
-                    (config.searchBlur.strength > 0f || artwork != null) && bandHeight > 0 && blurredBackdrop != null) {
+                    config.searchBlur.strength > 0f && bandHeight > 0 && blurredBackdrop != null) {
                     opticalBackdrop.setPosition(0, 0, view.width, bandHeight)
                     val backdropCanvas = opticalBackdrop.beginRecording()
                     try {
                         backdropCanvas.drawRenderNode(recording)
                         blurredBackdrop.drawRecordedBlur(backdropCanvas, recording, view.width, bandHeight)
-                        blurredBackdrop.drawRecordedSkin(backdropCanvas, view.width, bandHeight)
                     } finally { opticalBackdrop.endRecording() }
                     opticalBackdrop
                 } else {
@@ -297,7 +311,7 @@ internal object BilibiliDynamicCompose {
                 recordedWidth = view.width
                 recordedHeight = view.height
                 recordedHeaderHeight = headerHeight
-                recordedArtwork = artwork
+                recordedSkinGeneration = skinGeneration
             }.onFailure {
                 failed = true
                 BilibiliComposeInsets.remove(view)
@@ -331,7 +345,6 @@ internal object BilibiliDynamicCompose {
             // be replayed behind its native ink without a separate window overlay.
             val bandHeight = nextHeight.coerceAtMost(view.height)
             blur?.drawRecordedBlur(canvas, recording, view.width, bandHeight)
-            blur?.drawRecordedSkin(canvas, view.width, bandHeight)
             glass?.apply {
                 canvas.getMatrix(canvasMatrix)
                 val values = canvasMatrixValues.also(canvasMatrix::getValues)

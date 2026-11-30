@@ -5,7 +5,6 @@ import android.app.Dialog
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.view.ViewGroup
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -44,8 +43,7 @@ internal class BilibiliThemeVersionsPage(
         }
         val root = sketch.view
         setContentView(root)
-        window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        window?.setDecorFitsSystemWindows(false)
+        configureThemeWindow()
         root.requestApplyInsets()
     }
 

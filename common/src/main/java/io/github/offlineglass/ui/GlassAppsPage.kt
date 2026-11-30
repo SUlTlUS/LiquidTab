@@ -4,11 +4,15 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.unit.dp
+import dev.liquidglass.GlassGlyphIcon
+import dev.liquidglass.GlassGlyphs
 import dev.liquidglass.ios27.*
 import io.github.offlineglass.config.ManagerSettings
 import io.github.offlineglass.config.SearchBlurMode
@@ -70,6 +74,12 @@ private fun GlassAppDetail(target: TargetSpec, settings: ManagerSettings, paddin
                 trailing = { ManagerGlassToggle("顶栏", config.pageHooks.topBar) { value ->
                     actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(topBar = value)))
                 } })
+            if (target.key == "bilibili") {
+                Ios27ListRow("玻璃底栏", subtitle = "关闭后使用哔哩哔哩原生底栏，可继续换肤。重启哔哩哔哩后生效。",
+                    trailing = { ManagerGlassToggle("玻璃底栏", config.pageHooks.bottomBar) { value ->
+                        actions.setAppConfig(target.packageName, config.copy(pageHooks = config.pageHooks.copy(bottomBar = value)))
+                    } })
+            }
             if (target.supportsHomeFollowingHookSwitches) {
                 Ios27ListRow("首页", subtitle = "首页推荐、分区等页面的顶栏玻璃和渐进模糊",
                     trailing = { ManagerGlassToggle("首页", config.pageHooks.homeTopBar, config.pageHooks.topBar) { value ->
@@ -99,16 +109,21 @@ private fun GlassAppDetail(target: TargetSpec, settings: ManagerSettings, paddin
         } }
         if (target.key == "bilibili") item("search-blur") { ManagerGlassSection(
             title = "顶栏渐进模糊",
-            footer = "适用于首页、关注页、搜索页和收藏夹页。ColorOS 原生模糊不可用时，自动回退到软件模糊。",
+            footer = "适用于首页、关注页、搜索页和收藏夹页。ColorOS 模糊不可用时，自动回退到软件模糊。",
         ) {
             val blur = config.searchBlur
             for (mode in SearchBlurMode.entries) {
                 val label = when (mode) {
-                    SearchBlurMode.COLOR_OS -> "ColorOS 原生"
-                    SearchBlurMode.SKETCH -> "Sketch 原版"
+                    SearchBlurMode.COLOR_OS -> "ColorOS"
+                    SearchBlurMode.SKETCH -> "软件模糊"
                 }
                 Ios27ListRow(label, disclosure = false,
-                    trailing = { RadioButton(selected = blur.mode == mode, onClick = null) },
+                    modifier = Modifier.semantics { selected = blur.mode == mode },
+                    trailing = {
+                        if (blur.mode == mode) {
+                            GlassGlyphIcon(GlassGlyphs.check, LocalIos27PageColors.current.accent, Modifier.size(20.dp))
+                        } else Spacer(Modifier.size(20.dp))
+                    },
                     onClick = {
                         if (blur.mode != mode) actions.setAppConfig(target.packageName,
                             config.copy(searchBlur = blur.copy(mode = mode)))

@@ -46,10 +46,11 @@ internal object BilibiliTopBarContrast {
     }
 
     fun begin(view: View) {
+        if (rows.isEmpty()) return
         // Compose descendants draw under their own dispatchDraw callbacks.
         // Carry both the inherited palette and its ownership so home-only
         // hotword correction never leaks into the separate search Activity.
-        val homeRow = if (homeComposeRows.containsKey(view)) view else
+        val homeRow = if (homeComposeRows.isEmpty()) null else if (homeComposeRows.containsKey(view)) view else
             generateSequence(view.parent as? View) { it.parent as? View }
                 .firstOrNull { homeComposeRows.containsKey(it) }
         val dark = rows[view] ?: homeRow?.let { rows[it] } ?: return
@@ -108,6 +109,7 @@ internal object BilibiliTopBarContrast {
                 paint.color = corrected
             }
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (saved.isEmpty()) return
                 saved.remove(param)?.let { (paint, color) -> paint.color = color }
             }
         }
@@ -159,6 +161,7 @@ internal object BilibiliTopBarContrast {
             }
 
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (saved.isEmpty()) return
                 saved.remove(param)?.let {
                     it.paint.color = it.color
                     it.paint.colorFilter = it.filter

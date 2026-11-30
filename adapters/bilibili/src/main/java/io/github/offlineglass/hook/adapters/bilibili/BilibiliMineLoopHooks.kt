@@ -1,6 +1,5 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
-import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -35,14 +34,12 @@ internal object BilibiliMineLoopHooks {
     }
 
     private var installed = false
-    private var contextLookup: () -> Context? = { null }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val applyingOptions = ThreadLocal.withInitial { false }
     private val playerStates: MutableMap<Any, PlayerState> =
         Collections.synchronizedMap(WeakHashMap())
 
-    fun install(loader: ClassLoader, contextProvider: () -> Context? = { null }) {
-        contextLookup = contextProvider
+    fun install(loader: ClassLoader) {
         if (installed) return
         val player = runCatching {
             XposedHelpers.findClass(BilibiliMineLoopContract.IJK_PLAYER, loader)
@@ -88,7 +85,7 @@ internal object BilibiliMineLoopHooks {
                     if (state?.isPreview == true) return
                     val source = dataSourceOf(param.args) ?: return
                     if (!BilibiliMineLoopContract.isMineVideoSource(source)) return
-                    val currentUri = currentMineVideoUri(contextLookup()) ?: return
+                    val currentUri = BilibiliNativeSkinHooks.mineVideo().uri ?: return
                     if (BilibiliMineLoopContract.isStaleMineSource(source, currentUri)) {
                         replaceDataSourceArg(param.args, currentUri)
                     }
@@ -112,7 +109,7 @@ internal object BilibiliMineLoopHooks {
                     state.tracked = true
                     state.source = source
                     state.pendingSource = null
-                    state.forceLoop = shouldForceLoop(source, contextLookup())
+                    state.forceLoop = shouldForceLoop(source)
                     applySteadyOptions(instance, state.forceLoop, includeLoop = true)
                 }
             })
@@ -173,8 +170,7 @@ internal object BilibiliMineLoopHooks {
                     val instance = param.thisObject ?: return
                     val state = playerStates[instance] ?: return
                     if (state.isPreview || !state.tracked) return
-                    val context = contextLookup()
-                    val currentUri = currentMineVideoUri(context)
+                    val (currentUri, loop) = BilibiliNativeSkinHooks.mineVideo()
                     if (state.pendingSource != null) {
                         param.result = null
                         reloadPendingIfReady(instance, state)
@@ -185,7 +181,6 @@ internal object BilibiliMineLoopHooks {
                         if (currentUri == null) {
                             stopStalePlayer(instance, state)
                         } else {
-                            val loop = context?.let(BilibiliSkinExtrasStore::currentLoop) ?: state.forceLoop
                             switchPlayerSource(instance, state, currentUri, loop)
                         }
                     }
@@ -199,10 +194,9 @@ internal object BilibiliMineLoopHooks {
         BilibiliLog.i("mine loop hooks installed")
     }
 
-    fun refreshNow(context: Context) {
+    fun refreshNow() {
         val runRefresh = {
-            val currentUri = currentMineVideoUri(context)
-            val forceLoop = BilibiliSkinExtrasStore.currentLoop(context)
+            val (currentUri, forceLoop) = BilibiliNativeSkinHooks.mineVideo()
             val entries = synchronized(playerStates) { playerStates.entries.toList() }
             for ((player, state) in entries) {
                 if (state.isPreview || !state.tracked) continue
@@ -242,9 +236,6 @@ internal object BilibiliMineLoopHooks {
         playerStates.getOrPut(player, ::PlayerState)
     }
 
-    private fun currentMineVideoUri(context: Context?): String? =
-        context?.let { BilibiliSkinExtrasStore.currentUri(it, BilibiliThemeExtras.MINE_VIDEO) }
-
     private fun stopStalePlayer(player: Any, state: PlayerState) {
         applyingOptions.set(true)
         try {
@@ -261,13 +252,12 @@ internal object BilibiliMineLoopHooks {
 
     private fun reloadPendingIfReady(player: Any, state: PlayerState) {
         val pending = state.pendingSource ?: return
-        val context = contextLookup()
-        val currentUri = currentMineVideoUri(context) ?: run {
+        val (uri, forceLoop) = BilibiliNativeSkinHooks.mineVideo()
+        val currentUri = uri ?: run {
             stopStalePlayer(player, state)
             return
         }
         val targetUri = if (BilibiliMineLoopContract.isStaleMineSource(pending, currentUri)) currentUri else pending
-        val forceLoop = context?.let(BilibiliSkinExtrasStore::currentLoop) ?: state.forceLoop
         switchPlayerSource(player, state, targetUri, forceLoop)
     }
 
@@ -328,11 +318,11 @@ internal object BilibiliMineLoopHooks {
         }
     }
 
-    private fun shouldForceLoop(source: String?, context: Context?): Boolean {
-        if (source == null || context == null) return true
-        val appliedUri = BilibiliSkinExtrasStore.currentUri(context, BilibiliThemeExtras.MINE_VIDEO)
+    private fun shouldForceLoop(source: String?): Boolean {
+        if (source == null) return true
+        val (appliedUri, forceLoop) = BilibiliNativeSkinHooks.mineVideo()
         return if (appliedUri != null && source.removePrefix("file://") == appliedUri.removePrefix("file://")) {
-            BilibiliSkinExtrasStore.currentLoop(context)
+            forceLoop
         } else {
             true
         }

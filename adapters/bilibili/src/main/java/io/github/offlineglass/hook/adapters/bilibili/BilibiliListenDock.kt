@@ -51,6 +51,7 @@ internal object BilibiliListenDock {
     private val visibleHosts = WeakHashMap<GlassHostLayout, Unit>()
     private val mounted = WeakHashMap<GlassHostLayout, Panel>()
     private val playButtons = WeakHashMap<View, WeakReference<Panel>>()
+    @Volatile private var hasPlayButtons = false
     private val hiddenWindows = mutableMapOf<View, FloatWindow>()
     private var installed = false
 
@@ -62,7 +63,7 @@ internal object BilibiliListenDock {
         )
         XposedBridge.hookMethod(updateLayout, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (Looper.myLooper() != Looper.getMainLooper()) return
+                if (hiddenWindows.isEmpty() || Looper.myLooper() != Looper.getMainLooper()) return
                 val window = hiddenWindows[param.args[0] as? View] ?: return
                 val native = param.args[1] as? WindowManager.LayoutParams ?: return
                 window.nativeParams = native.copy()
@@ -76,7 +77,7 @@ internal object BilibiliListenDock {
         val setVisibility = View::class.java.getMethod("setVisibility", Int::class.javaPrimitiveType)
         XposedBridge.hookMethod(setVisibility, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (Looper.myLooper() != Looper.getMainLooper()) return
+                if (hiddenWindows.isEmpty() || Looper.myLooper() != Looper.getMainLooper()) return
                 val window = hiddenWindows[param.thisObject as View] ?: return
                 val requested = param.args[0] as Int
                 if (window.nativeVisibility != requested) {
@@ -100,8 +101,12 @@ internal object BilibiliListenDock {
         val setPlayListener = View::class.java.getMethod("setOnClickListener", View.OnClickListener::class.java)
         XposedBridge.hookMethod(setPlayListener, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (!hasPlayButtons) return
                 val button = param.thisObject as? View ?: return
-                val panel = synchronized(playButtons) { playButtons[button]?.get() } ?: return
+                val panel = synchronized(playButtons) {
+                    hasPlayButtons = playButtons.isNotEmpty()
+                    playButtons[button]?.get()
+                } ?: return
                 panel.bindPlayback(param.args[0] as? View.OnClickListener)
             }
         })
@@ -352,7 +357,10 @@ internal object BilibiliListenDock {
                     view.child<View>("listen_card_rewind"),
                     view.child<View>("listen_card_forward"),
                 )
-                synchronized(playButtons) { playButtons[play] = WeakReference(panel) }
+                synchronized(playButtons) {
+                    playButtons[play] = WeakReference(panel)
+                    hasPlayButtons = true
+                }
                 view.addOnAttachStateChangeListener(panel)
                 if (view.isAttachedToWindow) panel.onViewAttachedToWindow(view)
             }

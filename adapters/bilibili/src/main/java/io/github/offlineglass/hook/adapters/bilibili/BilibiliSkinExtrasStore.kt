@@ -11,11 +11,8 @@ import java.io.File
  * the mine-page video, BiliImageLoader for the refresh animation), so we never
  * have to implement a video or animation decoder inside the module.
  *
- * Deliberately stateless: both the current-skin pointer and every asset are
- * resolved from disk on each lookup. The theme page and the hook entry can be
- * loaded by different class loaders inside the host process, so an in-memory
- * cache here can survive a skin switch on one side and keep serving the
- * previous theme on the other side forever.
+ * Access is keyed by saved skin. Runtime renderers use the committed native
+ * snapshot, which owns the paths for one applied skin revision.
  */
 internal object BilibiliSkinExtrasStore {
     private const val DIRECTORY = "liquidtab-bilibili-extras"
@@ -73,7 +70,7 @@ internal object BilibiliSkinExtrasStore {
             ?: if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()) "zip" else "bin"
     }
 
-    private fun assetFile(context: Context, key: String, asset: String): File? {
+    fun assetFile(context: Context, key: String, asset: String): File? {
         if (asset !in BilibiliThemeExtras.ASSETS) return null
         val dir = folder(context, key)
         val stem = nativeNames[asset] ?: asset
@@ -104,53 +101,6 @@ internal object BilibiliSkinExtrasStore {
             dir.delete()
             File(context.noBackupFilesDir, "$MINE_FALLBACK/$key").delete()
         }
-    }
-
-    /**
-     * A disabled part must look exactly like a missing asset: every downstream
-     * hook uses `?: return`, so returning null restores Bilibili's own artwork
-     * without touching any View or broadcast.
-     */
-    fun currentUri(context: Context, asset: String): String? {
-        if (!BilibiliSkinPartsStore.enabledForAsset(context, asset)) return null
-        return BilibiliSkinLibrary.current(context)?.let { uri(context, it, asset) }
-    }
-
-    fun currentHas(context: Context, asset: String): Boolean = currentUri(context, asset) != null
-
-    fun currentLoop(context: Context): Boolean =
-        BilibiliSkinLibrary.current(context)?.let { loop(context, it) } ?: false
-
-    /**
-     * Bilibili draws getHeadMineSquaredBgPath() first and only then falls back
-     * to getHeadMineBgPath(). Keep both populated with the same artwork when a
-     * theme ships just one of them, and finally reuse the stored theme header
-     * so a skin with no mine artwork at all still gets a static space background.
-     */
-    fun mineBackground(context: Context, squared: Boolean): String? {
-        if (!BilibiliSkinPartsStore.enabled(context, BilibiliSkinParts.MINE_STATIC)) return null
-        val key = BilibiliSkinLibrary.current(context) ?: return null
-        val primary = if (squared) BilibiliThemeExtras.MINE_SQUARED else BilibiliThemeExtras.MINE_BG
-        val sibling = if (squared) BilibiliThemeExtras.MINE_BG else BilibiliThemeExtras.MINE_SQUARED
-        return BilibiliMineBackground.staticPath(
-            uri(context, key, primary), uri(context, key, sibling), null)
-            ?: headerFallback(context, key)
-    }
-
-    /** Export the stored header bytes once so the host image loader can open them by path. */
-    private fun headerFallback(context: Context, key: String): String? {
-        val dir = File(context.noBackupFilesDir, MINE_FALLBACK)
-        val target = File(dir, key)
-        if (target.isFile && target.length() > 0L) return "file://${target.absolutePath}"
-        val bytes = runCatching {
-            val images = BilibiliSkinLibrary.load(context, key).images
-            images["head_bg"] ?: images["head_tab_bg"]
-        }.getOrNull() ?: return null
-        return runCatching {
-            dir.mkdirs()
-            target.writeBytes(bytes)
-            "file://${target.absolutePath}"
-        }.getOrNull()
     }
 
 }

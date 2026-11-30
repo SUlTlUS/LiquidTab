@@ -66,6 +66,7 @@ internal class NativeViewportGlass(
     /** Search-only guard for stale controls clipped out by a page transition. */
     var requireVisibleBoundsForTouch = false
     private val gestureBounds = Rect()
+    private val touchVisibleBounds = Rect()
     private var originalMotion: OriginalSketchInteraction? = null
     private var ignoreOriginalFrames = false
     private val originalTransform = floatArrayOf(1f, 1f, 0f, 0f)
@@ -514,9 +515,8 @@ internal class NativeViewportGlass(
         // isShown() ignores clipping; letting such a row start a press would
         // acquire the transient clip lease and repaint the outgoing top bar.
         if (requireVisibleBoundsForTouch && event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val visible = Rect()
-            if (target.alpha <= 0f || !target.getGlobalVisibleRect(visible) ||
-                !visible.contains(event.rawX.roundToInt(), event.rawY.roundToInt())) {
+            if (target.alpha <= 0f || !target.getGlobalVisibleRect(touchVisibleBounds) ||
+                !touchVisibleBounds.contains(event.rawX.roundToInt(), event.rawY.roundToInt())) {
                 resetPress()
                 return
             }

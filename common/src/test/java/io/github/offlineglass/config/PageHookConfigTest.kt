@@ -13,13 +13,15 @@ class PageHookConfigTest {
         for (topBar in states) for (playback in states) {
             for (search in states) for (favorites in states) {
                 for (home in states) for (following in states) for (listenPlayer in states) {
-                    val value = PageHookConfig(topBar, playback, search, favorites, home, following, listenPlayer)
-                    val saved = mutableMapOf<String, Boolean>()
-                    value.write { key, enabled -> saved[key] = enabled }
-                    assertEquals(value, PageHookConfig.read({ key, fallback -> saved[key] ?: fallback }))
-                    assertEquals(7, saved.size)
-                    assertEquals(topBar && home, value.homeTopBarEnabled)
-                    assertEquals(topBar && following, value.followingTopBarEnabled)
+                    for (bottomBar in states) {
+                        val value = PageHookConfig(topBar, playback, search, favorites, home, following, listenPlayer, bottomBar)
+                        val saved = mutableMapOf<String, Boolean>()
+                        value.write { key, enabled -> saved[key] = enabled }
+                        assertEquals(value, PageHookConfig.read({ key, fallback -> saved[key] ?: fallback }))
+                        assertEquals(8, saved.size)
+                        assertEquals(topBar && home, value.homeTopBarEnabled)
+                        assertEquals(topBar && following, value.followingTopBarEnabled)
+                    }
                 }
             }
         }

@@ -348,9 +348,6 @@ internal class BilibiliHostVideoPreviewView(
         }.onFailure {
             BilibiliLog.i("ijk setup failed, falling back to MediaPlayer: $it")
             ijkPlayer = null
-            releaseExecutor.execute {
-                // Any partially initialized instance is discarded cleanly off the main thread.
-            }
         }.getOrDefault(false)
     }
 
@@ -456,6 +453,8 @@ internal class BilibiliHostVideoPreviewView(
         label.text = message
     }
 
+    private val transformMatrix = Matrix()
+
     private fun applyFitTransform() {
         val textureView = activeTextureView ?: return
         val viewW = textureView.width.toFloat().takeIf { it > 0f } ?: width.toFloat()
@@ -464,9 +463,8 @@ internal class BilibiliHostVideoPreviewView(
         val vh = videoHeight.toFloat()
         if (viewW <= 0f || viewH <= 0f || vw <= 0f || vh <= 0f) return
         val scale = minOf(viewW / vw, viewH / vh)
-        val matrix = Matrix()
-        matrix.setScale(vw * scale / viewW, vh * scale / viewH, viewW / 2f, viewH / 2f)
-        textureView.setTransform(matrix)
+        transformMatrix.setScale(vw * scale / viewW, vh * scale / viewH, viewW / 2f, viewH / 2f)
+        textureView.setTransform(transformMatrix)
     }
 
     companion object {

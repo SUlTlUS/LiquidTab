@@ -187,7 +187,6 @@ internal object BilibiliMineThemeEntry {
 
     private fun open(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed || searchPage?.get()?.isShowing == true) return
-        BilibiliLocalSkin.request(activity.window.decorView)
         val page = BilibiliThemeSearchPage(activity)
         searchPage = WeakReference(page)
         page.show()

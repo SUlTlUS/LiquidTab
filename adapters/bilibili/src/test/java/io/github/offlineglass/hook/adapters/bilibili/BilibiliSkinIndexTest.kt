@@ -58,4 +58,18 @@ class BilibiliSkinIndexTest {
         assertEquals(1, updated.count { it.key == replacement.key })
         assertEquals(500L, updated.single { it.key == replacement.key }.saved)
     }
+
+    @Test fun retentionKeepsTheSelectedSkinWhenSavingAnother() {
+        val entries = (1..BilibiliSkinIndex.MAX_ENTRIES).map { entry("skin-$it", it.toLong()) }
+        val selected = entries.first()
+        val next = entry("new-skin", 100L)
+
+        val updated = BilibiliSkinIndex.with(entries, next, selected.key)
+
+        assertEquals(BilibiliSkinIndex.MAX_ENTRIES, updated.size)
+        assertEquals(next, updated.first())
+        assertTrue(selected in updated)
+        assertFalse(entries[1] in updated)
+        assertEquals(updated, BilibiliSkinIndex.decode(BilibiliSkinIndex.encode(updated)))
+    }
 }
