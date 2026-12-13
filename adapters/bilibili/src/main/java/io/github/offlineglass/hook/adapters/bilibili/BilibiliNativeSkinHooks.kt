@@ -151,6 +151,17 @@ internal object BilibiliNativeSkinHooks {
                 param.result = renderer.copy(original, current, enabled)
             }
         })
+        // ExhibitionFragment reads the initial image directly from getCurGarb().
+        val currentGarb = method(manager, "getCurGarb")
+            ?.takeIf { Modifier.isStatic(it.modifiers) && it.returnType == garb }
+        hook(currentGarb, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val current = pass.get() ?: return
+                if (current.scopes.peekLast() != (HEADER or REPLACE_HEADER)) return
+                val original = param.result ?: return
+                param.result = renderer.copy(original, current, HEADER or REPLACE_HEADER)
+            }
+        })
         val frameHeader = hook(frameChanged, scoped(HEADER or NAVIGATION, 0) {
             if (rendersDirectly) HEADER or REPLACE_HEADER else HEADER
         })
@@ -188,6 +199,19 @@ internal object BilibiliNativeSkinHooks {
         }
         if (followingHeader && toolbarFactory != null) {
             hook(toolbarFactory, scoped(index = 1) { HEADER })
+        }
+
+        // The exhibition page owns the real following-header ImageView. Its
+        // onSkinChange updates text; a separate lifecycle observer calls qg
+        // to update the image through the host's drawable factory.
+        val exhibition = find("com.bilibili.bplus.following.home.ui.exhibition.ExhibitionFragment", loader)
+        val exhibitionChanged = method(exhibition, "onSkinChange", garb)
+        val exhibitionImage = method(exhibition, "qg", garb)?.takeIf { it.returnType == Void.TYPE }
+        val exhibitionHeader = hook(exhibitionImage, scoped(index = 0) { HEADER or REPLACE_HEADER })
+        if (exhibitionHeader) {
+            exhibition?.declaredMethods?.firstOrNull {
+                it.name == "onViewCreated" && it.parameterTypes.firstOrNull() == View::class.java
+            }?.let { hook(it, scoped(HEADER or REPLACE_HEADER)) }
         }
 
         val mine = find(MINE, loader)
@@ -247,12 +271,14 @@ internal object BilibiliNativeSkinHooks {
         val callbacks = listOfNotNull(frameChanged.takeIf { frameHeader }, homeChanged.takeIf { homeHeader },
             followingChanged.takeIf { followingHeader }, mineChanged.takeIf { mineBackground },
             mineV2Changed.takeIf { mineV2Background },
-            composeObserver.takeIf { composeUpdates })
-        notifyHost = visualNotifier(loader, manager, garb, callbacks, ::renderPass)
+            composeObserver.takeIf { composeUpdates }, exhibitionChanged.takeIf { exhibitionHeader })
+        notifyHost = visualNotifier(loader, manager, garb, callbacks, ::renderPass,
+            exhibitionImage.takeIf { exhibitionHeader })
         BilibiliLog.i("native skin: home=$frameHeader, tabs=$homeHeader, navigation=$frameNavigation, rebuild=$rebuildsSlots, " +
             "bottomUpdate=$updatesBottom, following=$followingHeader, mine=$mineBackground, " +
             "mineV2=$mineV2Background, compose=$composeHeader, composeUpdates=$composeUpdates, " +
-            "converter=${toCompose?.declaringClass?.name}, followingFactory=${toolbarFactory?.declaringClass?.name}")
+            "converter=${toCompose?.declaringClass?.name}, followingFactory=${toolbarFactory?.declaringClass?.name}, " +
+            "exhibition=$exhibitionHeader")
     }
 
     fun reload(context: Context, after: () -> Unit = {}) {
@@ -285,7 +311,7 @@ internal object BilibiliNativeSkinHooks {
 
     private fun visualNotifier(
         loader: ClassLoader, manager: Class<*>, garb: Class<*>, callbacks: List<Method>,
-        createPass: (Context) -> Pass,
+        createPass: (Context) -> Pass, exhibitionImage: Method?,
     ): ((Context) -> Unit)? {
         val watcher = find(WATCHER, loader) ?: return null
         val observer = find("$WATCHER\$Observer", loader)?.takeIf { it.isInterface } ?: return null
@@ -313,6 +339,9 @@ internal object BilibiliNativeSkinHooks {
                     } ?: continue
                     runCatching {
                         callback.invoke(item, official)
+                        if (exhibitionImage != null && exhibitionImage.declaringClass.isInstance(item)) {
+                            exhibitionImage.invoke(item, official)
+                        }
                         refreshed += callback.declaringClass.simpleName
                     }
                         .onFailure { BilibiliLog.i("native skin observer ${callback.declaringClass.name}: $it") }
