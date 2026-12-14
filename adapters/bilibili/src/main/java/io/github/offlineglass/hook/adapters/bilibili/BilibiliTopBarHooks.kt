@@ -73,6 +73,11 @@ internal object BilibiliTopBarHooks {
         searchSessions.keys.toList().forEach { it.window?.decorView?.postInvalidateOnAnimation() }
     }
 
+    private fun onHomeKeywordChanged(row: View) {
+        (inkRows[row] as? BilibiliSegmentedTopBar)?.refreshGeometry()
+        row.postInvalidateOnAnimation()
+    }
+
     /**
      * Register a row for the shared foreground recording hook. The global
      * ViewGroup hook covers the common case; a host subclass that declares its
@@ -102,7 +107,10 @@ internal object BilibiliTopBarHooks {
         if (installed || param.packageName != "tv.danmaku.bili") return
         installed = true
         for ((name, install) in listOf<Pair<String, () -> Unit>>(
-                "foreground-contrast" to { BilibiliTopBarContrast.install(param.classLoader) },
+                "foreground-contrast" to {
+                    BilibiliTopBarContrast.install(param.classLoader)
+                    BilibiliHomeKeywordContrast.onKeywordChanged = ::onHomeKeywordChanged
+                },
                 "comment" to { BilibiliCommentInputHooks.install(param) },
                 "playback" to { BilibiliPlaybackHeaderHooks.install(param.classLoader) },
                 "favorites" to { BilibiliFavoritesTopBarHooks.install() },
@@ -613,7 +621,12 @@ internal object BilibiliTopBarHooks {
             val sampled = blur?.sampleForGlass(config)
             val glassBackdrop = if (sampled == null) backdrop else blur
             rows.forEach {
-                BilibiliTopBarContrast.register(it.view, dark, homeCompose = it.isHomeActionRow && it.isCompose)
+                BilibiliTopBarContrast.register(
+                    it.view,
+                    dark,
+                    homeCompose = it.isHomeActionRow && it.isCompose,
+                    homeAction = it.isHomeActionRow,
+                )
                 it.updateHomeSurface(config, dark, glassBackdrop, trackCategoryMotion,
                     recording = sampled, leadingWindowX = if (it.isHomeActionRow) categoryLeadingX else null)
             }
@@ -991,7 +1004,12 @@ internal object BilibiliTopBarHooks {
             val sample = blur?.sampleForGlass(config)
             val glassSource = if (sample == null) source else blur
             sharedRows.forEach {
-                BilibiliTopBarContrast.register(it.view, dark)
+                BilibiliTopBarContrast.register(
+                    it.view,
+                    dark,
+                    homeCompose = it.isHomeActionRow && it.isCompose,
+                    homeAction = it.isHomeActionRow,
+                )
                 it.updateHomeSurface(config, dark, glassSource, recording = sample)
             }
             bar.getLocationInWindow(headerPosition)
@@ -1653,10 +1671,10 @@ internal object BilibiliTopBarHooks {
                 view.clipToOutline = !useSplit || split == Split.CATEGORIES
             }
             if (useSplit) {
-                inkRows[view] = requireNotNull(next)
+                registerInk(view, requireNotNull(next))
                 if (current === glass) glass.release()
             } else {
-                inkRows.remove(view)
+                registerInk(view, null)
                 glass.update(config, dark, backdrop, recording)
                 if (backdrop?.isDirty == true) glass.refreshBackdrop()
             }

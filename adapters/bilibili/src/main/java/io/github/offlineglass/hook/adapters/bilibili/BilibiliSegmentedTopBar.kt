@@ -4,13 +4,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderNode
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -19,6 +24,7 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.rendering.NativeGlassFusion
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -26,14 +32,46 @@ import kotlin.math.roundToInt
 /** Paint the native controls in place. Their layout, semantics and touch routing stay in the host. */
 internal class BilibiliSegmentedTopBar(private val row: View, private val categories: Boolean) :
     Drawable(), Drawable.Callback, BilibiliInkRecorder {
+    internal data class KeywordRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+        fun toRect(): Rect = Rect(left, top, right, bottom)
+    }
+
+    internal data class SearchKeyword(
+        val text: String,
+        val clipOut: KeywordRect,
+        val drawLeft: Float,
+        val drawRight: Float,
+        val centerY: Float,
+        val textSizePx: Float? = null,
+    )
+
+    private data class RawKeyword(
+        val text: String,
+        val bounds: Rect,
+        val iconRight: Int? = null,
+        val trailingLeft: Int? = null,
+        val textSizePx: Float? = null,
+    )
+
     private data class Control(
         val id: Int, val bounds: Rect, val search: Boolean, val native: View? = null,
         val label: Boolean = false, val selected: Boolean = false,
         val actionable: Boolean = true, val ink: Rect = bounds, val anchor: Rect = bounds,
         val avatar: Rect? = null, val foregroundDx: Int = 0,
-    )
+        val keyword: SearchKeyword? = null, val rawKeyword: RawKeyword? = null,
+    ) {
+        fun hasSelfDrawnKeyword(): Boolean = keyword != null
+    }
     private data class Part(val control: Control, val surface: BilibiliTopBarGlass)
-    private data class SemanticsResult(val action: Boolean, val search: Boolean, val avatar: Rect? = null)
+    private data class SemanticsResult(
+        val action: Boolean,
+        val search: Boolean,
+        val avatar: Rect? = null,
+        val keywordText: String? = null,
+        val keywordBounds: Rect? = null,
+        val leftIcon: Rect? = null,
+        val rightIcon: Rect? = null,
+    )
     private val parts = mutableListOf<Part>()
     private val origin = IntArray(2)
     private val position = IntArray(2)
@@ -47,6 +85,13 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
     private var recordingForeground = false
     private val capsuleClip = Path()
     private val capsuleRect = RectF()
+    private val keywordClipRect = Rect()
+    private val keywordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = Typeface.DEFAULT
+    }
+    private var lastDark = false
+    private var legacyKeywordView: WeakReference<TextView>? = null
+    private var legacyKeywordText: String? = null
     private var loggedCapsuleClip = false
     private var searchBackground: Pair<View, Drawable>? = null
     private var lastScan = -250L
@@ -65,11 +110,25 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         recording: RenderNode?, leadingWindowX: Int?,
     ): Boolean {
         val now = SystemClock.uptimeMillis()
+        val darkChanged = lastDark != dark
+        lastDark = dark
         val nativeCategory = if (categories) {
             (nativeCategorySearch?.takeIf { it.isAttachedToWindow }
                 ?: nativeSearchIds.firstNotNullOfOrNull { row.findViewById<View>(it) })
                 .also { nativeCategorySearch = it }
         } else null
+        val liveLegacyText = if (!categories) {
+            val tv = legacyKeywordView?.get()
+            if (tv != null && !tv.isShown) {
+                lastScan = -250L
+                null
+            } else {
+                tv?.let(::textViewLabel)
+            }
+        } else null
+        if (liveLegacyText != null && liveLegacyText != legacyKeywordText) {
+            lastScan = -250L
+        }
         val scanInterval = if (categories && trackCategoryMotion) 0L else 250L
         if (nativeCategory != null || now - lastScan >= scanInterval ||
             measuredWidth != row.width || measuredHeight != row.height || lastLeadingWindowX != leadingWindowX) {
@@ -102,7 +161,10 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
                 val live = parts.mapTo(HashSet()) { it.control.id }
                 previous.filterKeys { it !in live }.values.forEach { release(it.surface) }
                 invalidateSelf()
+                row.invalidate()
             }
+        } else if (darkChanged && parts.any { it.control.hasSelfDrawnKeyword() }) {
+            row.invalidate()
         }
         val nativeSearch = parts.firstOrNull { it.control.search && it.control.actionable }?.control?.native
         searchBackground?.takeIf { it.first !== nativeSearch }?.let { restoreSearchBackground() }
@@ -166,7 +228,7 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
 
     override fun beginForeground(canvas: Canvas): Canvas? {
         if (recordingForeground || !canvas.isHardwareAccelerated ||
-            parts.none { it.surface.motionActive || it.control.foregroundDx != 0 } ||
+            parts.none { it.surface.motionActive || it.control.foregroundDx != 0 || it.control.hasSelfDrawnKeyword() } ||
             row.width <= 0 || row.height <= 0) return null
         val node = foreground ?: RenderNode("LiquidTabBilibiliTopBarInk").also { foreground = it }
         node.setPosition(0, 0, row.width, row.height)
@@ -204,10 +266,21 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
             }
             val stationary = canvas.save()
             for ((control, surface) in parts) {
-                if (surface.motionActive || control.foregroundDx != 0) canvas.clipOutRect(control.ink)
+                if (surface.motionActive || control.foregroundDx != 0) {
+                    canvas.clipOutRect(control.ink)
+                } else {
+                    control.keyword?.clipOut?.let { clipOut ->
+                        keywordClipRect.set(clipOut.left, clipOut.top, clipOut.right, clipOut.bottom)
+                        canvas.clipOutRect(keywordClipRect)
+                    }
+                }
             }
             canvas.drawRenderNode(node)
             canvas.restoreToCount(stationary)
+            for ((control, surface) in parts) {
+                if (surface.motionActive || control.foregroundDx != 0) continue
+                control.keyword?.let { drawSearchKeyword(canvas, it) }
+            }
             for ((control, surface) in parts) {
                 if (surface.motionActive || control.foregroundDx != 0) surface.drawContent(canvas) {
                     // The avatar must leave its native slot to align with the glass button.
@@ -216,12 +289,37 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
                     val ink = control.ink
                     canvas.clipRect(ink.left + inkDx, ink.top, ink.right + inkDx, ink.bottom)
                     canvas.translate(control.foregroundDx.toFloat(), 0f)
-                    canvas.drawRenderNode(node)
+                    val keyword = control.keyword
+                    if (keyword != null) {
+                        val textSave = canvas.save()
+                        keywordClipRect.set(keyword.clipOut.left, keyword.clipOut.top, keyword.clipOut.right, keyword.clipOut.bottom)
+                        canvas.clipOutRect(keywordClipRect)
+                        canvas.drawRenderNode(node)
+                        canvas.restoreToCount(textSave)
+                        drawSearchKeyword(canvas, keyword)
+                    } else {
+                        canvas.drawRenderNode(node)
+                    }
                 }
             }
         } finally {
             canvas.restoreToCount(save)
         }
+    }
+
+    private fun drawSearchKeyword(canvas: Canvas, keyword: SearchKeyword) {
+        val liveText = if (!categories) {
+            legacyKeywordView?.get()?.takeIf { it.isShown }?.let(::textViewLabel) ?: keyword.text
+        } else keyword.text
+        keywordPaint.color = if (lastDark) BilibiliVisualPolicy.DARK_FOREGROUND else BilibiliVisualPolicy.LIGHT_FOREGROUND
+        keywordPaint.textSize = keyword.textSizePx
+            ?: BilibiliTopBarContrast.homeKeywordTextSize(row)
+            ?: TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, row.resources.displayMetrics)
+        val availableWidth = (keyword.drawRight - keyword.drawLeft).coerceAtLeast(1f)
+        val ellipsized = TextUtils.ellipsize(liveText, keywordPaint, availableWidth, TextUtils.TruncateAt.END)
+        val metrics = keywordPaint.fontMetrics
+        val baseline = keyword.centerY - (metrics.ascent + metrics.descent) / 2f
+        canvas.drawText(ellipsized, 0, ellipsized.length, keyword.drawLeft, baseline, keywordPaint)
     }
 
     private fun discover(nativeCategory: View?): List<Control> {
@@ -262,8 +360,32 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
             val span = spans[index]
             val top = buttonTop(control, height)
             val shift = span.center - centers[index]
-            control.copy(bounds = Rect(span.left, top, span.right, top + height), search = control === search,
-                foregroundDx = if (control === search && abs(shift) > 8f * density) 0 else shift)
+            val capsuleBounds = Rect(span.left, top, span.right, top + height)
+            val resolvedKeyword = if (control === search) {
+                control.rawKeyword?.let { raw ->
+                    resolveSearchKeyword(
+                        text = raw.text,
+                        capsuleBounds = KeywordRect(capsuleBounds.left, capsuleBounds.top, capsuleBounds.right, capsuleBounds.bottom),
+                        anchorBounds = KeywordRect(control.anchor.left, control.anchor.top, control.anchor.right, control.anchor.bottom),
+                        textBounds = KeywordRect(raw.bounds.left, raw.bounds.top, raw.bounds.right, raw.bounds.bottom),
+                        iconRight = raw.iconRight,
+                        trailingLeft = raw.trailingLeft,
+                        density = density,
+                        textSizePx = raw.textSizePx,
+                    )
+                }
+            } else null
+            if (control === search) {
+                legacyKeywordView = if (control.native != null) findSearchTextView(control.native)?.let(::WeakReference) else null
+                legacyKeywordText = resolvedKeyword?.text
+            }
+            control.copy(
+                bounds = capsuleBounds,
+                search = control === search,
+                foregroundDx = if (control === search && abs(shift) > 8f * density) 0 else shift,
+                keyword = resolvedKeyword,
+                rawKeyword = null,
+            )
         }
     }
 
@@ -327,7 +449,7 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
 
     private fun collectViews(view: View, output: MutableList<Control>) {
         if (!view.isShown || output.size >= 24) return
-        if (view.javaClass.name == "androidx.compose.ui.platform.AndroidComposeView") {
+        if (view.javaClass.name == composeClass("androidx", "compose", "ui", "platform", "AndroidComposeView")) {
             val owner = XposedHelpers.callMethod(view, "getSemanticsOwner") ?: return
             val obfuscated = owner.javaClass.name == "b1.z" &&
                 owner.javaClass.getDeclaredMethod("a").returnType.name == "b1.v"
@@ -341,16 +463,80 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         val search = view !== row && view.isEnabled && isSearchView(view)
         if (view !== row && view.isEnabled && (view.isClickable || categories && search)) {
             val bounds = boundsInRow(view)
+            val density = row.resources.displayMetrics.density
             if (accept(bounds, search && categories)) {
                 val avatar = if (!categories && !search && bounds.centerX() < row.width / 4)
                     findAvatar(view)?.let(::avatarBounds)?.takeIf { bounds.contains(it) } else null
+                val rawKeyword = if (!categories && (search || bounds.width() >= 112f * density)) {
+                    extractLegacyKeyword(view, density)
+                } else null
                 output += Control(System.identityHashCode(view), bounds, search, view,
                     label = view.contentDescription?.isNotBlank() == true || view is TextView,
-                    selected = view.isSelected, actionable = view.isClickable, avatar = avatar)
+                    selected = view.isSelected, actionable = view.isClickable, avatar = avatar,
+                    rawKeyword = rawKeyword)
                 if (!categories || search && view.isClickable) return
             }
         }
         if (view is ViewGroup) for (index in 0 until view.childCount) collectViews(view.getChildAt(index), output)
+    }
+
+    private fun textViewLabel(tv: TextView): String? =
+        tv.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: tv.hint?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun findSearchTextView(view: View): TextView? {
+        if (!view.isShown) return null
+        if (view is TextView && view.width > 0 && view.height > 0 && textViewLabel(view) != null) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findSearchTextView(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractLegacyKeyword(container: View, density: Float): RawKeyword? {
+        val tv = findSearchTextView(container) ?: return null
+        val text = textViewLabel(tv) ?: return null
+        val rawBounds = boundsInRow(tv)
+        val textBounds = Rect(
+            rawBounds.left + tv.compoundPaddingLeft,
+            rawBounds.top + tv.compoundPaddingTop,
+            rawBounds.right - tv.compoundPaddingRight,
+            rawBounds.bottom - tv.compoundPaddingBottom,
+        )
+        if (textBounds.isEmpty) return null
+        var iconRight: Int? = if (tv.compoundPaddingLeft > tv.paddingLeft) {
+            rawBounds.left + tv.compoundPaddingLeft - (2f * density).roundToInt()
+        } else null
+        var trailingLeft: Int? = null
+        val pad = (4f * density).roundToInt()
+        fun scanSiblings(v: View) {
+            if (!v.isShown || v === tv) return
+            if (v is ViewGroup && containsView(v, tv)) {
+                for (i in 0 until v.childCount) scanSiblings(v.getChildAt(i))
+                return
+            }
+            val b = boundsInRow(v)
+            if (!b.isEmpty) {
+                if (b.right <= textBounds.left + pad) {
+                    iconRight = maxOf(iconRight ?: b.right, b.right)
+                } else if (b.left >= textBounds.right - pad && b.width() <= 48f * density) {
+                    trailingLeft = minOf(trailingLeft ?: b.left, b.left)
+                }
+            }
+        }
+        scanSiblings(container)
+        return RawKeyword(text, textBounds, iconRight, trailingLeft, tv.textSize)
+    }
+
+    private fun containsView(group: ViewGroup, target: View): Boolean {
+        var current: Any? = target.parent
+        while (current is View) {
+            if (current === group) return true
+            current = current.parent
+        }
+        return false
     }
 
     private fun boundsInRow(view: View): Rect {
@@ -390,14 +576,32 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         var hasActionChild = false
         var childSearch = false
         var avatar: Rect? = null
+        var childKeywordText: String? = null
+        var childKeywordBounds: Rect? = null
+        var childLeftIcon: Rect? = null
+        var childRightIcon: Rect? = null
+        fun recordIcon(icon: Rect?) {
+            if (icon == null || icon.isEmpty) return
+            if (childLeftIcon == null || icon.left < childLeftIcon!!.left) childLeftIcon = icon
+            if (childRightIcon == null || icon.right > childRightIcon!!.right) childRightIcon = icon
+        }
         for (child in children.filterNotNull()) {
             val result = collectSemantics(child, output, depth + 1, obfuscated)
             hasActionChild = hasActionChild || result.action
             childSearch = childSearch || result.search
             if (avatar == null) avatar = result.avatar
+            if (result.keywordText != null && result.keywordBounds != null) {
+                val prev = childKeywordBounds
+                if (prev == null || result.keywordBounds.width() > prev.width()) {
+                    childKeywordText = result.keywordText
+                    childKeywordBounds = result.keywordBounds
+                }
+            }
+            recordIcon(result.leftIcon)
+            recordIcon(result.rightIcon)
         }
         val config = XposedHelpers.callMethod(node, if (obfuscated) "n" else "getConfig") as? Iterable<*>
-            ?: return SemanticsResult(hasActionChild, childSearch, avatar)
+            ?: return SemanticsResult(hasActionChild, childSearch, avatar, childKeywordText, childKeywordBounds, childLeftIcon, childRightIcon)
         val values = config.filterIsInstance<Map.Entry<*, *>>().associate {
             val key = it.key?.let { key ->
                 if (obfuscated && key.javaClass.name == "b1.U") field(key, "a").get(key) as? String
@@ -410,27 +614,62 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         val ownAvatar = !categories && listOf("ContentDescription", "TestTag").any {
             avatarLabel(values[it]?.toString().orEmpty())
         }
+        val ownText = if (!categories) extractSemanticsText(values["Text"]) else null
         val search = childSearch || ownSearch
         val actionable = !hasActionChild && "OnClick" in values && "Disabled" !in values
-        if (!actionable && !(categories && ownSearch) && !ownAvatar) return SemanticsResult(hasActionChild, search, avatar)
+        val needsBounds = actionable || (categories && ownSearch) || ownAvatar ||
+            (!categories && (ownText != null || ownSearch || values["ContentDescription"] != null || values["Role"] != null || values["TestTag"] != null))
+        if (!needsBounds) {
+            return SemanticsResult(hasActionChild, search, avatar, childKeywordText, childKeywordBounds, childLeftIcon, childRightIcon)
+        }
         val rect = XposedHelpers.callMethod(node, if (obfuscated) "h" else "getBoundsInWindow")
-            ?: return SemanticsResult(hasActionChild, search, avatar)
-        if (obfuscated && rect.javaClass.name != "androidx.compose.ui.geometry.Rect") {
-            return SemanticsResult(hasActionChild, search, avatar)
+            ?: return SemanticsResult(hasActionChild, search, avatar, childKeywordText, childKeywordBounds, childLeftIcon, childRightIcon)
+        if (obfuscated && rect.javaClass.name != composeClass("androidx", "compose", "ui", "geometry", "Rect")) {
+            return SemanticsResult(hasActionChild, search, avatar, childKeywordText, childKeywordBounds, childLeftIcon, childRightIcon)
         }
         fun edge(method: String, member: String): Int =
             (if (obfuscated) field(rect, member).getFloat(rect) else (XposedHelpers.callMethod(rect, method) as Number).toFloat())
                 .roundToInt()
         val bounds = Rect(edge("getLeft", "a") - origin[0], edge("getTop", "b") - origin[1],
             edge("getRight", "c") - origin[0], edge("getBottom", "d") - origin[1])
+        val density = row.resources.displayMetrics.density
+        if (!categories && !actionable && !bounds.isEmpty) {
+            if (ownText != null) {
+                val prev = childKeywordBounds
+                val kwText = if (prev == null || bounds.width() >= prev.width()) ownText else childKeywordText
+                val kwBounds = if (prev == null || bounds.width() >= prev.width()) bounds else prev
+                return SemanticsResult(hasActionChild, search, avatar, kwText, kwBounds, childLeftIcon, childRightIcon)
+            }
+            if (bounds.width() <= 40f * density && bounds.height() <= 40f * density) {
+                recordIcon(bounds)
+            }
+        }
         if (ownAvatar && avatar == null && !bounds.isEmpty) avatar = bounds
         if (!accept(bounds, search && categories) || !actionable && !(categories && ownSearch)) {
-            return SemanticsResult(hasActionChild, search, avatar)
+            return SemanticsResult(hasActionChild, search, avatar, childKeywordText, childKeywordBounds, childLeftIcon, childRightIcon)
         }
         val label = listOf("Text", "ContentDescription").any { values[it]?.toString()?.let { text -> text.isNotBlank() && text != "[]" } == true }
         val id = if (obfuscated) field(node, "f").getInt(node) else XposedHelpers.callMethod(node, "getId") as Int
+        val pad = (4f * density).roundToInt()
+        val rawKeyword = if (!categories && (search || bounds.width() >= 112f * density)) {
+            if (childKeywordText != null && childKeywordBounds != null) {
+                val iconRight = childLeftIcon?.takeIf { it.right <= childKeywordBounds.left + pad }?.right
+                val trailingLeft = childRightIcon?.takeIf { it.left >= childKeywordBounds.right - pad }?.left
+                RawKeyword(childKeywordText, childKeywordBounds, iconRight, trailingLeft)
+            } else if (ownText != null && !bounds.isEmpty) {
+                val iconRight = childLeftIcon?.takeIf { bounds.contains(it) && it.centerX() < bounds.centerX() }?.right
+                    ?: (bounds.left + (27f * density).roundToInt()).coerceAtMost(bounds.right)
+                val textLeft = maxOf(bounds.left + (30f * density).roundToInt(), iconRight + (2f * density).roundToInt())
+                    .coerceAtMost(bounds.right)
+                val trailingLeft = childRightIcon?.takeIf { bounds.contains(it) && it.left > textLeft }?.left
+                val textRight = (trailingLeft?.minus(pad) ?: (bounds.right - (10f * density).roundToInt()))
+                    .coerceAtLeast(textLeft)
+                val estimatedBounds = Rect(textLeft, bounds.top, textRight, bounds.bottom)
+                if (!estimatedBounds.isEmpty) RawKeyword(ownText, estimatedBounds, iconRight, trailingLeft) else null
+            } else null
+        } else null
         output += Control(id, bounds, search, label = label, selected = values["Selected"] == true,
-            actionable = actionable, avatar = avatar?.takeIf { bounds.contains(it) })
+            actionable = actionable, avatar = avatar?.takeIf { bounds.contains(it) }, rawKeyword = rawKeyword)
         return SemanticsResult(actionable || hasActionChild, search, avatar)
     }
 
@@ -457,6 +696,8 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         restoreSearchBackground()
         parts.forEach { release(it.surface) }
         parts.clear()
+        legacyKeywordView = null
+        legacyKeywordText = null
         foreground?.discardDisplayList()
         foreground = null
         fusion.release()
@@ -495,7 +736,7 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         // The legacy HomeFragmentV2 adds these to its native category row at runtime.
         private val categorySearchIds = setOf("search_click_area", "search_image")
         private val searchIds = setOf("iv_search", "iv_search_icon", "dy_iv_search", "container_top_search",
-            "iv_search_container", "search", "search_icon", "search_button") + categorySearchIds
+            "iv_search_container", "expand_search", "search", "search_icon", "search_button") + categorySearchIds
         private fun searchLabel(label: String) = "搜索" in label || "搜尋" in label || "search" in label.lowercase()
         private fun avatarLabel(label: String) =
             "\u5934\u50cf" in label || "\u982d\u50cf" in label || "avatar" in label.lowercase()
@@ -504,5 +745,52 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
 
         fun isSearchView(view: View): Boolean =
             resourceName(view) in searchIds || searchLabel(view.contentDescription?.toString().orEmpty())
+
+        internal fun extractSemanticsText(raw: Any?): String? {
+            if (raw == null) return null
+            val text = when (raw) {
+                is Iterable<*> -> raw.mapNotNull { it?.toString() }.joinToString("")
+                else -> raw.toString()
+            }.trim()
+            return text.takeIf { it.isNotEmpty() && it != "[]" }
+        }
+
+        internal fun resolveSearchKeyword(
+            text: String?,
+            capsuleBounds: KeywordRect,
+            anchorBounds: KeywordRect,
+            textBounds: KeywordRect,
+            iconRight: Int?,
+            trailingLeft: Int?,
+            density: Float,
+            textSizePx: Float? = null,
+        ): SearchKeyword? {
+            val clean = text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (density <= 0f || textBounds.right <= textBounds.left || textBounds.bottom <= textBounds.top) return null
+            val padX = (1f * density).roundToInt()
+            val minLeft = iconRight?.plus(padX) ?: anchorBounds.left
+            val clipLeft = (textBounds.left - padX).coerceAtLeast(minLeft)
+            val fallbackRight = anchorBounds.right - (4f * density).roundToInt()
+            val maxRight = trailingLeft?.minus((2f * density).roundToInt()) ?: fallbackRight
+            val clipLimit = trailingLeft?.minus(padX) ?: anchorBounds.right
+            val clipRight = maxOf(textBounds.right + padX, maxRight).coerceAtMost(clipLimit)
+            val clipTop = minOf(textBounds.top, anchorBounds.top, capsuleBounds.top)
+            val clipBottom = maxOf(textBounds.bottom, anchorBounds.bottom, capsuleBounds.bottom)
+            if (clipRight <= clipLeft || clipBottom <= clipTop) return null
+            val drawLeft = textBounds.left.toFloat()
+                .coerceAtLeast((iconRight?.plus((3f * density).roundToInt()) ?: anchorBounds.left).toFloat())
+            val drawRight = (trailingLeft?.minus((4f * density).roundToInt())
+                ?: (minOf(anchorBounds.right, capsuleBounds.right) - (10f * density).roundToInt())).toFloat()
+            if (drawRight - drawLeft < 16f * density) return null
+            val centerY = (textBounds.top + textBounds.bottom) / 2f
+            return SearchKeyword(
+                text = clean,
+                clipOut = KeywordRect(clipLeft, clipTop, clipRight, clipBottom),
+                drawLeft = drawLeft,
+                drawRight = drawRight,
+                centerY = centerY,
+                textSizePx = textSizePx,
+            )
+        }
     }
 }
