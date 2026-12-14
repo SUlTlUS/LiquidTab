@@ -22,6 +22,11 @@ captures/
 /decompile/
 /dist/
 /handoff/
+/out/
+/.workbuddy/
+/device-*.png
+/device-*.mp4
+/device-*.xml
 *.apk
 *.aab
 *.idsig

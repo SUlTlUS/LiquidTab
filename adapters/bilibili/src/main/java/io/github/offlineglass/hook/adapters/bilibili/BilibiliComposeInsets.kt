@@ -34,13 +34,19 @@ internal object BilibiliComposeInsets {
             val previousScopes = WeakHashMap<XC_MethodHook.MethodHookParam, Inset?>()
             val ownerScope = object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (hosts.isEmpty()) return
                     previousScopes[param] = measuring.get()
-                    val view = param.thisObject as View
-                    val inset = generateSequence(view as View?) { it.parent as? View }
-                        .mapNotNull { hosts[it] }.firstOrNull()
+                    var cur = param.thisObject as? View
+                    var inset: Inset? = null
+                    while (cur != null) {
+                        inset = hosts[cur]
+                        if (inset != null) break
+                        cur = cur.parent as? View
+                    }
                     measuring.set(inset)
                 }
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    if (previousScopes.isEmpty()) return
                     val previous = previousScopes.remove(param)
                     if (previous == null) measuring.remove() else measuring.set(previous)
                 }
@@ -196,17 +202,18 @@ internal object BilibiliComposeInsets {
                 val child = views.removeLast()
                 if (child.javaClass.name == "androidx.compose.ui.platform.AndroidComposeView") {
                     val nodes = ArrayDeque<Any>()
-                    nodes.add(XposedHelpers.callMethod(child, "getRoot"))
+                    val rootNode = XposedHelpers.callMethod(child, "getRoot") ?: break
+                    // The four-argument requestRemeasure moved from B to A;
+                    // a three-argument B in newer Compose requests placement.
+                    val remeasure = child.javaClass.methods.firstOrNull { method ->
+                        (method.name == "B" || method.name == "A") && method.parameterTypes.size == 4 &&
+                            method.parameterTypes[0].isInstance(rootNode) &&
+                            method.parameterTypes.drop(1).all { it == java.lang.Boolean.TYPE }
+                    } ?: error("Compose remeasure contract unavailable")
+                    nodes.add(rootNode)
                     var visited = 0
                     while (nodes.isNotEmpty() && visited++ < 4_000) {
                         val node = nodes.removeLast()
-                        // The four-argument requestRemeasure moved from B to A;
-                        // a three-argument B in newer Compose requests placement.
-                        val remeasure = child.javaClass.methods.firstOrNull { method ->
-                            method.name in setOf("B", "A") && method.parameterTypes.size == 4 &&
-                                method.parameterTypes[0].isInstance(node) &&
-                                method.parameterTypes.drop(1).all { it == java.lang.Boolean.TYPE }
-                        } ?: error("Compose remeasure contract unavailable")
                         remeasure.invoke(child, node, false, true, true)
                         (XposedHelpers.callMethod(node, "v") as? List<*>)
                             ?.filterNotNull()?.forEach { nodes.add(it) }

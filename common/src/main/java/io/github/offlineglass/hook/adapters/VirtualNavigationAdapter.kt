@@ -172,6 +172,15 @@ private class VirtualNavigationProxy(
     private var snapshot: Bitmap? = null
     private var lastCapture = 0L
     private var captureValid = false
+    private var lastTapAt = 0L
+    private var lastArtworkHash = 0
+    private var lastArtworkWidth = 0
+    private var lastArtworkHeight = 0
+    private var lastPositionedOriginX = Int.MIN_VALUE
+    private var lastPositionedOriginY = Int.MIN_VALUE
+    private val lastPositionedBounds = Rect()
+    private var lastPositionedCount = -1
+    private val scratchOrigin = IntArray(2)
     var artworkRevision = 0L; private set
     var nativePanelDark: Boolean? = null; private set
     private val captureNode by lazy { RenderNode("LiquidTabVirtualNavigationCapture") }
@@ -188,9 +197,14 @@ private class VirtualNavigationProxy(
         AccessibilityNodeInfo::class.java.getDeclaredMethod("getChildId", Int::class.javaPrimitiveType).apply { isAccessible = true }
     }
 
+    fun markInteraction() {
+        lastTapAt = SystemClock.uptimeMillis()
+    }
+
     fun refresh(force: Boolean = false): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (!force && now - lastRead < 160) return valid
+        val interval = if (valid && now - lastTapAt >= 1_200L) 480L else 160L
+        if (!force && now - lastRead < interval) return valid
         lastRead = now
         valid = false
         if (!owner.isShown || !owner.isAttachedToWindow) { suppress = false; return false }
@@ -247,15 +261,20 @@ private class VirtualNavigationProxy(
     }
 
     fun position() {
-        val origin = IntArray(2); content.getLocationOnScreen(origin)
+        content.getLocationOnScreen(scratchOrigin)
         val w = nativeBounds.width(); val h = nativeBounds.height()
         if (w <= 0 || h <= 0) return
+        val ox = scratchOrigin[0]; val oy = scratchOrigin[1]
+        if (ox == lastPositionedOriginX && oy == lastPositionedOriginY &&
+            lastPositionedBounds == nativeBounds && lastPositionedCount == childCount) return
+        lastPositionedOriginX = ox; lastPositionedOriginY = oy
+        lastPositionedBounds.set(nativeBounds); lastPositionedCount = childCount
         layoutParams?.let { p ->
             p.width = w; p.height = h
-            if (p is FrameLayout.LayoutParams) { p.leftMargin = nativeBounds.left - origin[0]; p.topMargin = nativeBounds.top - origin[1] }
+            if (p is FrameLayout.LayoutParams) { p.leftMargin = nativeBounds.left - ox; p.topMargin = nativeBounds.top - oy }
         }
         measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-        layout(nativeBounds.left - origin[0], nativeBounds.top - origin[1], nativeBounds.right - origin[0], nativeBounds.bottom - origin[1])
+        layout(nativeBounds.left - ox, nativeBounds.top - oy, nativeBounds.right - ox, nativeBounds.bottom - oy)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -316,7 +335,8 @@ private class VirtualNavigationProxy(
     fun captureReady(): Boolean {
         if (!valid || nativeBounds.width() <= 0 || nativeBounds.height() <= 0) return false
         val now = SystemClock.uptimeMillis()
-        if (now - lastCapture < 160) return captureValid
+        val interval = if (captureValid && now - lastTapAt >= 1_200L) 480L else 160L
+        if (now - lastCapture < interval) return captureValid
         lastCapture = now
         captureValid = false
         val location = IntArray(2); owner.getLocationOnScreen(location)
@@ -371,9 +391,15 @@ private class VirtualNavigationProxy(
             }.getOrNull()
         } finally { capturing = false }
         if (bitmap == null) { suppress = false; return false }
-        if (!stripFlatBackground(bitmap)) {
+        val status = stripFlatBackground(bitmap)
+        if (status == 0) {
             reportStatus("capture-rejected flat-panel-or-artwork-unavailable")
             bitmap.recycle(); suppress = false; return false
+        }
+        if (status == 2) {
+            bitmap.recycle()
+            captureValid = true
+            return true
         }
         // Hardware display lists may still hold the previous bitmap until their next frame.
         snapshot = bitmap
@@ -388,15 +414,27 @@ private class VirtualNavigationProxy(
         if (captureReady()) snapshot?.let { canvas.drawBitmap(it, null, Rect(0, 0, width, height), null) }
     }
 
-    /** A flat native panel is not artwork. Preserve icon/text alpha, reject textured panels. */
-    private fun stripFlatBackground(bitmap: Bitmap): Boolean {
+    /**
+     * A flat native panel is not artwork. Preserve icon/text alpha, reject textured panels.
+     * Returns 0 if rejected, 1 if updated, 2 if identical to the retained snapshot.
+     */
+    private fun stripFlatBackground(bitmap: Bitmap): Int {
         val w = bitmap.width; val h = bitmap.height
         val pixels = IntArray(w * h); bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         val panelColor = pixels[0]
-        if (!VirtualNavigationPixels.removeFlatPanel(w, h, pixels, unmatte = profile.hardwareCapture)) return false
+        if (!VirtualNavigationPixels.removeFlatPanel(w, h, pixels, unmatte = profile.hardwareCapture)) return 0
+        var hash = 17 * 31 + panelColor
+        for (pixel in pixels) hash = 31 * hash + pixel
+        if (snapshot?.isRecycled == false && w == lastArtworkWidth && h == lastArtworkHeight && hash == lastArtworkHash) {
+            if (profile.hardwareCapture) nativePanelDark = VirtualNavigationPixels.isDarkPanel(panelColor)
+            return 2
+        }
+        lastArtworkWidth = w
+        lastArtworkHeight = h
+        lastArtworkHash = hash
         if (profile.hardwareCapture) nativePanelDark = VirtualNavigationPixels.isDarkPanel(panelColor)
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
-        return true
+        return 1
     }
 
     fun stop() {
@@ -432,6 +470,7 @@ private class VirtualNavigationState : AppNavigationState {
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int) =
         (source as? VirtualNavigationProxy)?.click(index) == true
     override fun onTapSucceeded(requestRefresh: (Long) -> Unit) {
+        source?.markInteraction()
         longArrayOf(0L, 80L, 240L, 500L, 1_000L).forEach(requestRefresh)
     }
     override fun pageAllowsNavigation(root: View?) = source?.let { it.refresh() && it.captureReady() } == true

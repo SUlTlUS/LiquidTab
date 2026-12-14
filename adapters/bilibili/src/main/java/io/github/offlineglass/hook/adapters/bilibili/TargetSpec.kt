@@ -1,7 +1,6 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
 import io.github.offlineglass.targets.AdapterSource
-import io.github.offlineglass.targets.HideOption
 import io.github.offlineglass.targets.TargetSpec
 
 

@@ -51,7 +51,7 @@ The heybox flavor includes modified non-glass feature sources from
 commit `434483f136886d5720d0df03863d97749e5cf1aa`, Copyright (C) 2026 Mrmiaomrzh,
 under GPL-3.0-or-later. Preserve the complete upstream license and additional
 notices in `third_party/BetterHeybox/LICENSE`. The source changes and provenance
-are described in `third_party/BetterHeybox/README.md` and `docs/HEYBOX_ADAPTATION.md`.
+are described in `third_party/BetterHeybox/README.md` and `docs/adapters/HEYBOX_ADAPTATION.md`.
 The upstream glass renderers and modern libxposed API are not bundled; this
 flavor uses LiquidTab's existing ordinary glass renderer and legacy LSPosed entry.
 
@@ -66,7 +66,7 @@ Only the package and editor-only language annotations were changed.
 `ViewportGlassMaterial.kt` and the native interaction in `NativeViewportGlass.kt`
 adapt Sketch's Backdrop lens, Highlight, Shadow and InteractiveHighlight
 behavior to existing native View headers. Source paths, parameter differences
-and SHA-256 provenance are documented in `docs/TOP_GLASS_SKETCH.md`.
+and SHA-256 provenance are documented in `docs/architecture/TOP_GLASS_SKETCH.md`.
 
 ## LiquidGlass UI 2.0 runtime
 
@@ -85,4 +85,4 @@ shader sources, including the AndroidLiquidGlass/FlClash optical formulas.
 Copyright The Flutter Authors, under BSD-3-Clause. Its license is retained in
 `common/src/main/resources/META-INF/liquidtab/Flutter-LICENSE`. Provenance,
 local changes and upstream rollback checks are recorded in
-`docs/NATIVE_RENDERING_LOCAL_20261104.md`.
+`docs/records/NATIVE_RENDERING_LOCAL_20261104.md`.

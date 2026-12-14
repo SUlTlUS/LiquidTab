@@ -240,11 +240,16 @@ internal class MeloXHostChrome(private val host: GlassHostLayout, private val ad
 
     companion object {
         private val primarySlots = AppTab.entries.filter { it != AppTab.Search }
-        private fun textViews(root: View?): Sequence<TextView> = sequence {
-            if (root is TextView && root.text.isNotBlank()) yield(root)
-            if (root is ViewGroup) for (i in 0 until root.childCount) yieldAll(textViews(root.getChildAt(i)))
+        private fun firstNonBlankTextView(root: View?): TextView? {
+            if (root is TextView && root.text.isNotBlank()) return root
+            if (root is ViewGroup) {
+                for (i in 0 until root.childCount) {
+                    firstNonBlankTextView(root.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
         }
-        private fun nativeLabel(root: View?): String? = textViews(root).firstOrNull()?.text?.toString()
-        private fun nativeLabelColor(root: View?): Int? = textViews(root).firstOrNull()?.currentTextColor
+        private fun nativeLabel(root: View?): String? = firstNonBlankTextView(root)?.text?.toString()
+        private fun nativeLabelColor(root: View?): Int? = firstNonBlankTextView(root)?.currentTextColor
     }
 }

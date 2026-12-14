@@ -83,8 +83,10 @@ internal object BilibiliTopBarIconContrast {
                 var ancestor: View? = image
                 repeat(5) {
                     val view = ancestor ?: return@repeat
-                    val name = runCatching { view.resources.getResourceEntryName(view.id) }.getOrNull()
-                    if (BilibiliVisualPolicy.protectsImage(name)) return
+                    if (view.id != View.NO_ID) {
+                        val name = runCatching { view.resources.getResourceEntryName(view.id) }.getOrNull()
+                        if (BilibiliVisualPolicy.protectsImage(name)) return
+                    }
                     ancestor = view.parent as? View
                 }
                 val drawable = image.drawable ?: return

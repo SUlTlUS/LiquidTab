@@ -3,6 +3,7 @@ package io.github.offlineglass.hook.adapters.bilibili
 import android.view.View
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
@@ -23,7 +24,14 @@ internal object BilibiliHomeKeywordContrast {
     private val COMPOSITION_LOCAL = composeClass("androidx", "compose", "runtime", "CompositionLocal")
     private val LOCAL_VIEW = composeClass("androidx", "compose", "ui", "platform", "AndroidCompositionLocals_androidKt")
     private val ANNOTATED_STRING = composeClass("androidx", "compose", "ui", "text", "AnnotatedString")
+    private data class RowCache(
+        val version: Int,
+        val parent: WeakReference<View>?,
+        val row: WeakReference<View>?,
+    )
+
     private val observedTexts = WeakHashMap<View, String>()
+    private val resolvedRows = WeakHashMap<View, RowCache>()
     @Volatile var onKeywordChanged: ((View) -> Unit)? = null
     @Volatile private var state: PaletteState? = null
     private var installAttempts = 0
@@ -165,17 +173,36 @@ internal object BilibiliHomeKeywordContrast {
                 runCatching {
                     XposedBridge.hookMethod(contract.method, object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (palette.isEmpty()) return
                             val composer = param.args[contract.composerIndex]
                             val local = helper.resolved.get() ?: helper.locals.firstOrNull { candidate ->
                                 runCatching { helper.consume.invoke(composer, candidate) }.getOrNull() is View
                             }?.also(helper.resolved::set) ?: return
                             val (row, dark) = runCatching {
                                 val view = helper.consume.invoke(composer, local) as? View ?: return
-                                val id = view.biliId(HOME_ROW_ID)
-                                val resolvedRow = generateSequence(view) { it.parent as? View }
-                                    .firstOrNull { candidate ->
-                                        palette.hasRow(candidate) || (id != View.NO_ID && candidate.id == id)
-                                    } ?: return
+                                val parent = view.parent as? View
+                                val cached = resolvedRows[view]
+                                val version = palette.version
+                                val resolvedRow = if (cached != null && cached.version == version && cached.parent?.get() === parent) {
+                                    cached.row?.get()?.takeIf { palette.hasRow(it) } ?: return
+                                } else {
+                                    val id = view.biliId(HOME_ROW_ID)
+                                    var cur: View? = view
+                                    var found: View? = null
+                                    while (cur != null) {
+                                        if (palette.hasRow(cur) || (id != View.NO_ID && cur.id == id)) {
+                                            found = cur
+                                            break
+                                        }
+                                        cur = cur.parent as? View
+                                    }
+                                    resolvedRows[view] = RowCache(
+                                        version,
+                                        parent?.let(::WeakReference),
+                                        found?.let(::WeakReference),
+                                    )
+                                    found ?: return
+                                }
                                 palette.get(resolvedRow)?.let { resolvedRow to it }
                             }.getOrNull() ?: return
                             val rawText = param.args.getOrNull(0)?.toString()?.trim()
@@ -217,6 +244,8 @@ internal object BilibiliHomeKeywordContrast {
 
     private class PaletteState(loader: ClassLoader) {
         private val states = WeakHashMap<View, Any>()
+        @Volatile var version = 0
+            private set
         private val stateType = Class.forName(
             composeClass("androidx", "compose", "runtime", "MutableState"), false, loader,
         )
@@ -263,8 +292,12 @@ internal object BilibiliHomeKeywordContrast {
             error("mutableStateOf default not found")
         }
 
-        private fun forRow(row: View): Any =
-            states.getOrPut(row) { checkNotNull(create.invoke(null, null, null, 2, null)) }
+        private fun forRow(row: View): Any = states.getOrPut(row) {
+            version++
+            checkNotNull(create.invoke(null, null, null, 2, null))
+        }
+
+        fun isEmpty(): Boolean = states.isEmpty()
 
         fun hasRow(row: View): Boolean = states.containsKey(row)
 

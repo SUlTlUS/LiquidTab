@@ -831,16 +831,15 @@ internal object BilibiliFavoritesTopBarHooks {
             }
             val z = dp(2f).toFloat()
             desired.forEach { view ->
-                originalElevations.putIfAbsent(
-                    view,
+                originalElevations.getOrPut(view) {
                     ChromeElevationSnapshot(
                         view.translationZ,
                         view.elevation,
                         view.outlineAmbientShadowColor,
                         view.outlineSpotShadowColor,
                         view.stateListAnimator,
-                    ),
-                )
+                    )
+                }
                 if (view.translationZ != z) view.translationZ = z
                 if (view.elevation != 0f) view.elevation = 0f
                 if (view.outlineAmbientShadowColor != Color.TRANSPARENT) {
@@ -860,7 +859,7 @@ internal object BilibiliFavoritesTopBarHooks {
                 view.clipToPadding = saved.clipToPadding
             }
             desired.forEach { view ->
-                originalClips.putIfAbsent(view, ClipSnapshot(view.clipChildren, view.clipToPadding))
+                originalClips.getOrPut(view) { ClipSnapshot(view.clipChildren, view.clipToPadding) }
                 if (view.clipChildren) view.clipChildren = false
                 if (view.clipToPadding) view.clipToPadding = false
             }
@@ -870,7 +869,7 @@ internal object BilibiliFavoritesTopBarHooks {
             originalSizes.keys.filter { it !in desired }.toList().forEach(::restoreSize)
             desired.forEach { (view, size) ->
                 val params = view.layoutParams ?: return@forEach
-                originalSizes.putIfAbsent(view, SizeSnapshot(params.width, params.height, readGravity(params)))
+                originalSizes.getOrPut(view) { SizeSnapshot(params.width, params.height, readGravity(params)) }
                 val width = size.width ?: params.width
                 val height = size.height ?: params.height
                 val gravityChanged = size.gravity != null && writeGravity(params, size.gravity)
@@ -917,8 +916,7 @@ internal object BilibiliFavoritesTopBarHooks {
             originalMargins.keys.filter { it !in desired }.toList().forEach(::restoreMargin)
             desired.forEach { (view, req) ->
                 val params = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return@forEach
-                originalMargins.putIfAbsent(
-                    view,
+                originalMargins.getOrPut(view) {
                     MarginSnapshot(
                         params.leftMargin,
                         params.topMargin,
@@ -926,8 +924,8 @@ internal object BilibiliFavoritesTopBarHooks {
                         params.bottomMargin,
                         params.marginStart,
                         params.marginEnd,
-                    ),
-                )
+                    )
+                }
                 val left = req.left ?: params.leftMargin
                 val top = req.top ?: params.topMargin
                 val right = req.right ?: params.rightMargin
@@ -970,10 +968,9 @@ internal object BilibiliFavoritesTopBarHooks {
                 }
             }
             desired.forEach { (view, req) ->
-                originalPaddings.putIfAbsent(
-                    view,
-                    PaddingSnapshot(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom),
-                )
+                originalPaddings.getOrPut(view) {
+                    PaddingSnapshot(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
+                }
                 if (view.paddingLeft != req.left || view.paddingTop != req.top ||
                     view.paddingRight != req.right || view.paddingBottom != req.bottom
                 ) {
@@ -1122,10 +1119,8 @@ internal object BilibiliFavoritesTopBarHooks {
             originalFitsSystemWindows.forEach { (view, saved) -> view.fitsSystemWindows = saved }
             originalFitsSystemWindows.clear()
             originalClips.forEach { (view, saved) ->
-                if (view is ViewGroup) {
-                    view.clipChildren = saved.clipChildren
-                    view.clipToPadding = saved.clipToPadding
-                }
+                view.clipChildren = saved.clipChildren
+                view.clipToPadding = saved.clipToPadding
             }
             originalClips.clear()
             originalElevations.forEach { (view, saved) ->

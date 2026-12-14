@@ -216,10 +216,17 @@ internal class ProgressiveBackdropBlur(
         invalidate()
     }
 
-    fun update(dark: Boolean, source: View?) {
-        val safeSource = source?.takeUnless { candidate ->
-            generateSequence(this as View?) { it.parent as? View }.any { it === candidate }
+    private fun hasAncestor(candidate: View): Boolean {
+        var current: View? = this
+        while (current != null) {
+            if (current === candidate) return true
+            current = current.parent as? View
         }
+        return false
+    }
+
+    fun update(dark: Boolean, source: View?) {
+        val safeSource = source?.takeUnless(::hasAncestor)
         val changed = this.dark != dark || this.source !== safeSource
         this.dark = dark
         this.source = safeSource
@@ -401,8 +408,7 @@ internal class ProgressiveBackdropBlur(
     }
 
     private fun visibleSkin(): View? = skin?.takeIf { decoration ->
-        decoration.isShown && decoration.width > 0 && decoration.height > 0 &&
-            generateSequence(this as View?) { it.parent as? View }.none { it === decoration }
+        decoration.isShown && decoration.width > 0 && decoration.height > 0 && !hasAncestor(decoration)
     }
 
     private fun displayList(view: View): RenderNode? =
@@ -617,13 +623,13 @@ internal class ProgressiveBackdropBlur(
         }
         scene.getLocationInWindow(sourcePosition)
         getLocationInWindow(position)
-        report("fallback-draw: source=" + scene.javaClass.name + " size=" + scene.width + "x" + scene.height +
-            " alpha=" + scene.alpha + " sourceY=" + sourcePosition[1] + " viewY=" + position[1] +
-            " blurTop=" + top + " blurHeight=" + viewportHeight + " opacity=" + fallbackOpacity +
-            " radiusDp=" + fallbackBlurDp)
+        if (decision.isEmpty() || !decision.startsWith("fallback-draw: source=${scene.javaClass.name}")) {
+            report("fallback-draw: source=" + scene.javaClass.name + " size=" + scene.width + "x" + scene.height +
+                " alpha=" + scene.alpha + " sourceY=" + sourcePosition[1] + " viewY=" + position[1] +
+                " blurTop=" + top + " blurHeight=" + viewportHeight + " opacity=" + fallbackOpacity +
+                " radiusDp=" + fallbackBlurDp)
+        }
         runCatching {
-            scene.getLocationInWindow(sourcePosition)
-            getLocationInWindow(position)
             val pad = (48f * resources.displayMetrics.density).toInt()
             val translateX = sourcePosition[0] - position[0] + pad
             val layoutHash = subtreeLayoutHash(scene)

@@ -28,6 +28,7 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.HookConfigReader
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
@@ -52,6 +53,13 @@ internal object BilibiliTopBarHooks {
         "tv.danmaku.bili.home.widget.top.HomeAppBarLayout",
         "tv.danmaku.bili.ui.main2.widget.HomeAppBarLayout",
     )
+    private val pagerClassNames = setOf(
+        "com.bilibili.lib.homepage.widget.ChangeScrollableViewPager",
+        "androidx.viewpager.widget.ViewPager",
+        "androidx.viewpager2.widget.ViewPager2",
+    )
+    private enum class FeedKind { RECYCLER, SCROLL, COMPOSE, ADAPTER_LIST, OTHER }
+    private val feedClassKinds = HashMap<Class<*>, FeedKind>()
     private val sessions = WeakHashMap<Activity, TopBarSession>()
     private val searchSessions = WeakHashMap<Activity, BilibiliSearchPage>()
     private val glassRows = WeakHashMap<View, Boolean>()
@@ -197,7 +205,7 @@ internal object BilibiliTopBarHooks {
         val materialScrolling = XposedHelpers.findClass(
             "com.google.android.material.appbar.AppBarLayout\$ScrollingViewBehavior", param.classLoader)
         for (method in listOf("onMeasureChild", "onLayoutChild", "onDependentViewChanged")) {
-            val declaring = generateSequence(materialScrolling as Class<*>?) { it.superclass }
+            val declaring = generateSequence(materialScrolling) { it.superclass }
                 .firstOrNull { type -> type.declaredMethods.any { it.name == method } } ?: continue
             XposedBridge.hookAllMethods(declaring, method, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -374,6 +382,7 @@ internal object BilibiliTopBarHooks {
         private var visibleFeeds = emptyList<ViewGroup>()
         private val feedPadding = mutableMapOf<ViewGroup, FeedPadding>()
         private var sourcePadding: IntArray? = null
+        private var cachedPagerBackdrop: WeakReference<View>? = null
         private val parentPosition = IntArray(2)
         private val rootPosition = IntArray(2)
         private val feedPosition = IntArray(2)
@@ -508,10 +517,12 @@ internal object BilibiliTopBarHooks {
         }
 
         override fun onGlobalLayout() {
+            if (!resumed) return
             // A newly attached app bar is eligible in this traversal; do not
             // wait for the next polling interval after a real layout change.
             nextScan = 0L
             nextFeedScan = 0L
+            cachedPagerBackdrop = null
             rows.forEach { it.refreshHomeGeometry() }
             category?.row?.refreshHomeGeometry()
             root.invalidate()
@@ -600,14 +611,10 @@ internal object BilibiliTopBarHooks {
             // The pager is a sibling of legacy category chrome and remains
             // valid across RecyclerView, nested-scroll, Web and loading pages.
             val backdrop = category?.pageViewport?.takeIf { it.isAttachedToWindow && it.isShown }
+                ?: cachedPagerBackdrop?.get()?.takeIf { it.isAttachedToWindow && it.isShown && isDescendant(source, it) }
                 ?: find(source) { view ->
-                    name(view) == "pager" && view.isShown &&
-                        view.javaClass.name in setOf(
-                            "com.bilibili.lib.homepage.widget.ChangeScrollableViewPager",
-                            "androidx.viewpager.widget.ViewPager",
-                            "androidx.viewpager2.widget.ViewPager2",
-                        )
-                }
+                    name(view) == "pager" && view.isShown && view.javaClass.name in pagerClassNames
+                }?.also { cachedPagerBackdrop = WeakReference(it) }
             val dark = topBarDark(config, root)
             val skinAlpha = skinAlphaFor(visibleFeeds)
             updateHomeBlur(bar, backdrop, dark, skinAlpha, expandedBarBottom, collapseOffset)
@@ -773,6 +780,7 @@ internal object BilibiliTopBarHooks {
         }
 
         override fun onScrollChanged() {
+            if (!resumed) return
             // ViewPager changes its visible page by scrolling, without always
             // requesting a new layout (including programmatic tab selection).
             nextFeedScan = 0L
@@ -824,6 +832,7 @@ internal object BilibiliTopBarHooks {
             sourcePadding = null
             decoration = null
             behavior = null
+            cachedPagerBackdrop = null
             visibleFeeds = emptyList()
             nextFeedScan = 0L
         }
@@ -1524,13 +1533,26 @@ internal object BilibiliTopBarHooks {
             val view = stack.removeLast()
             if (!view.isShown) continue
             if (view is ViewGroup) {
-                val classes = generateSequence(view.javaClass as Class<*>?) { it.superclass }.map { it.name }.toSet()
-                val recycler = "androidx.recyclerview.widget.RecyclerView" in classes
-                val scrollContainer = view is ScrollView || "androidx.core.widget.NestedScrollView" in classes
-                val compose = "androidx.compose.ui.platform.ComposeView" in classes
+                val kind = feedClassKinds.getOrPut(view.javaClass) {
+                    var resolved = FeedKind.OTHER
+                    var cur: Class<*>? = view.javaClass
+                    while (cur != null) {
+                        when (cur.name) {
+                            "androidx.recyclerview.widget.RecyclerView" -> { resolved = FeedKind.RECYCLER; break }
+                            "android.widget.ScrollView", "androidx.core.widget.NestedScrollView" -> { resolved = FeedKind.SCROLL; break }
+                            "androidx.compose.ui.platform.ComposeView" -> { resolved = FeedKind.COMPOSE; break }
+                            "android.widget.AbsListView" -> { resolved = FeedKind.ADAPTER_LIST; break }
+                        }
+                        cur = cur.superclass
+                    }
+                    resolved
+                }
+                val recycler = kind == FeedKind.RECYCLER
+                val scrollContainer = kind == FeedKind.SCROLL || view is ScrollView
+                val compose = kind == FeedKind.COMPOSE
                 // 9.19 home recommendation feed is a GridView (AbsListView),
                 // not a RecyclerView. It still owns the native scroll offset.
-                val adapterList = "android.widget.AbsListView" in classes
+                val adapterList = kind == FeedKind.ADAPTER_LIST
                 if ((recycler || scrollContainer || compose || adapterList) && view.width >= source.width * 0.8f && view.height >= source.height * 0.6f &&
                     view.getGlobalVisibleRect(visibleRect) &&
                     visibleRect.width() >= sourceRect.width() * 0.7f &&
@@ -1682,7 +1704,7 @@ internal object BilibiliTopBarHooks {
             // measured capsule moves, otherwise the first (pre-scan) outline
             // would stay in place for the whole scroll.
             if (useSplit && split == Split.CATEGORIES) {
-                val bounds = next?.contentClipBounds()
+                val bounds = next.contentClipBounds()
                 if (bounds != null && bounds != lastOutlineBounds) {
                     lastOutlineBounds = Rect(bounds)
                     view.invalidateOutline()
@@ -1787,6 +1809,15 @@ internal object BilibiliTopBarHooks {
     private fun name(view: View): String? = runCatching {
         if (view.id == View.NO_ID) null else view.resources.getResourceEntryName(view.id)
     }.getOrNull()
+
+    private fun isDescendant(root: View, candidate: View): Boolean {
+        var cur: View? = candidate
+        while (cur != null) {
+            if (cur === root) return true
+            cur = cur.parent as? View
+        }
+        return false
+    }
 
     private fun find(root: View, predicate: (View) -> Boolean): View? {
         val stack = ArrayDeque<View>()

@@ -9,16 +9,24 @@ import java.util.WeakHashMap
 
 /** Raw DEX identities verified against 9.16.1 and 9.17.0; resource IDs are not stable. */
 internal object BilibiliApkContract {
+    private val idResources = WeakHashMap<Resources, MutableMap<String, Int>>()
     private val resources = WeakHashMap<Resources, MutableMap<String, Int>>()
 
     // Package identity scopes the adapter; each feature resolves its own live DEX/view contract.
     fun isTarget(context: Context) = context.packageName == "tv.danmaku.bili"
 
     @Synchronized
-    fun resource(context: Context, name: String, type: String = "id"): Int =
-        resources.getOrPut(context.resources) { mutableMapOf() }.getOrPut("$type/$name") {
-            context.resources.getIdentifier(name, type, "tv.danmaku.bili")
+    fun resource(context: Context, name: String, type: String = "id"): Int {
+        val res = context.resources
+        if (type == "id") {
+            return idResources.getOrPut(res) { mutableMapOf() }.getOrPut(name) {
+                res.getIdentifier(name, "id", "tv.danmaku.bili")
+            }
         }
+        return resources.getOrPut(res) { mutableMapOf() }.getOrPut("$type/$name") {
+            res.getIdentifier(name, type, "tv.danmaku.bili")
+        }
+    }
 
     fun resolveClass(loader: ClassLoader, names: List<String>, matches: (Class<*>) -> Boolean): Class<*> =
         names.firstNotNullOfOrNull { name ->

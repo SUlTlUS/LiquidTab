@@ -838,12 +838,6 @@ internal class BilibiliSearchPage(private val activity: Activity) :
         return true
     }
 
-    /** Text-only diagnostic: which view the glass is currently sampling. */
-    private fun glassSceneName(): String = when (val scene = backdropSource) {
-        null -> "none"
-        else -> "${scene.javaClass.simpleName}@${scene.id.toString(16)} shown=${scene.isShown}"
-    }
-
     /** Cheap invariant check: did the host reset anything we installed? */
     private fun hostOverwrote(): Boolean {
         val row = header ?: return true
@@ -1197,7 +1191,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
     }
 
     private fun maintainChrome(geometry: BilibiliSearchVisualPolicy.UnderlapGeometry) {
-        val appBar = find("top_appbar") as? View ?: return
+        val appBar = find("top_appbar") ?: return
         pinAtWindowY(appBar, geometry.stripTop)
     }
 

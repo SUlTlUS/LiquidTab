@@ -10,7 +10,6 @@ import android.graphics.drawable.Animatable
 import android.os.Build
 import android.os.Bundle
 import android.util.LruCache
-import android.view.ViewGroup
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap

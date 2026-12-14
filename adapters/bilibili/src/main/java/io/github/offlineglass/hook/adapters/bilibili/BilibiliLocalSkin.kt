@@ -40,12 +40,15 @@ internal object BilibiliLocalSkin {
         cachedIconScale = iconScale
     }
 
-    @Synchronized
     fun refreshSettingsAsync(context: Context) {
         val now = SystemClock.uptimeMillis()
         if (now - lastSettingsRefreshAt < 750L) return
-        lastSettingsRefreshAt = now
-        val generation = settingsGeneration
+        val generation: Long
+        synchronized(this) {
+            if (now - lastSettingsRefreshAt < 750L) return
+            lastSettingsRefreshAt = now
+            generation = settingsGeneration
+        }
         val app = context.applicationContext ?: context
         settingsExecutor.execute {
             val enabled = BilibiliSkinPartsStore.state(app)

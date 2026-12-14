@@ -1401,23 +1401,6 @@ private fun BilibiliDetailNavigationPreviewBar(
 }
 
 @Composable
-private fun BilibiliSketchPreviewImage(
-    image: ImageBitmap,
-    dark: Boolean,
-    maxWidth: Int,
-    maxHeight: Int,
-) {
-    val (width, height) = BilibiliPosterGeometry.fit(image.width, image.height, maxWidth, maxHeight)
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(width.dp, height.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (dark) Color(0xFF2C2C32) else Color(0xFFE5E5EA))) {
-            Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        }
-    }
-}
-
-@Composable
 internal fun BilibiliThemeSketchChooserScreen(
     dark: Boolean,
     title: String,

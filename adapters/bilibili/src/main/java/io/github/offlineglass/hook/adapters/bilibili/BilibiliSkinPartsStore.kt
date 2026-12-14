@@ -46,11 +46,6 @@ internal object BilibiliSkinPartsStore {
     fun enabled(context: Context, part: String): Boolean =
         BilibiliSkinParts.enabled(state(context), part)
 
-    fun enabledForAsset(context: Context, asset: String): Boolean {
-        val part = BilibiliSkinParts.partFor(asset) ?: return true
-        return enabled(context, part)
-    }
-
     @Synchronized
     fun setAll(context: Context, enabled: Set<String>) {
         val atomic = AtomicFile(file(context))

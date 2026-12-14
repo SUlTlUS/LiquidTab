@@ -20,7 +20,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
-import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.rendering.NativeGlassFusion
@@ -32,9 +31,7 @@ import kotlin.math.roundToInt
 /** Paint the native controls in place. Their layout, semantics and touch routing stay in the host. */
 internal class BilibiliSegmentedTopBar(private val row: View, private val categories: Boolean) :
     Drawable(), Drawable.Callback, BilibiliInkRecorder {
-    internal data class KeywordRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
-        fun toRect(): Rect = Rect(left, top, right, bottom)
-    }
+    internal data class KeywordRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
     internal data class SearchKeyword(
         val text: String,
@@ -73,6 +70,7 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         val rightIcon: Rect? = null,
     )
     private val parts = mutableListOf<Part>()
+    private var surfaceList: List<BilibiliTopBarGlass> = emptyList()
     private val origin = IntArray(2)
     private val position = IntArray(2)
     private val matrix = Matrix()
@@ -85,14 +83,19 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
     private var recordingForeground = false
     private val capsuleClip = Path()
     private val capsuleRect = RectF()
+    private var capsuleClipDirty = true
     private val keywordClipRect = Rect()
     private val keywordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         typeface = Typeface.DEFAULT
     }
+    private var cachedKeywordText: String? = null
+    private var cachedKeywordWidth = -1f
+    private var cachedKeywordTextSize = -1f
+    private var cachedKeywordEllipsized: CharSequence = ""
+    private var cachedKeywordBaselineOffset = 0f
     private var lastDark = false
     private var legacyKeywordView: WeakReference<TextView>? = null
     private var legacyKeywordText: String? = null
-    private var loggedCapsuleClip = false
     private var searchBackground: Pair<View, Drawable>? = null
     private var lastScan = -250L
     private var nativeCategorySearch: View? = null
@@ -102,8 +105,6 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
     private var measuredWidth = 0
     private var measuredHeight = 0
     private var lastLeadingWindowX: Int? = null
-    private var loggedContractFailure = false
-    private var loggedControls = false
 
     fun update(
         config: GlassConfig, dark: Boolean, backdrop: View?, trackCategoryMotion: Boolean,
@@ -130,21 +131,15 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
             lastScan = -250L
         }
         val scanInterval = if (categories && trackCategoryMotion) 0L else 250L
-        if (nativeCategory != null || now - lastScan >= scanInterval ||
+        val needsCategoryScan = nativeCategory != null &&
+            (trackCategoryMotion || parts.none { it.control.native === nativeCategory })
+        if (needsCategoryScan || now - lastScan >= scanInterval ||
             measuredWidth != row.width || measuredHeight != row.height || lastLeadingWindowX != leadingWindowX) {
             measuredWidth = row.width
             measuredHeight = row.height
             lastLeadingWindowX = leadingWindowX
             lastScan = now
-            val controls = runCatching { discover(nativeCategory) }.getOrElse {
-                if (!loggedContractFailure) {
-                    loggedContractFailure = true
-                }
-                emptyList()
-            }
-            if (controls.isNotEmpty() && !loggedControls) {
-                loggedControls = true
-            }
+            val controls = runCatching { discover(nativeCategory) }.getOrDefault(emptyList())
             if (parts.map { it.control } != controls) {
                 val previous = parts.associateBy { it.control.id }
                 parts.clear()
@@ -158,6 +153,8 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
                     surface.bounds = control.bounds
                     parts += Part(control, surface)
                 }
+                surfaceList = parts.map { it.surface }
+                capsuleClipDirty = true
                 val live = parts.mapTo(HashSet()) { it.control.id }
                 previous.filterKeys { it !in live }.values.forEach { release(it.surface) }
                 invalidateSelf()
@@ -251,19 +248,19 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
             // the tab strip scrolls, so the labels get a straight rectangular
             // cut and only snap back to the pill's arc after the fling stops.
             // Clip the replay itself to the union of the capsule outlines.
-            capsuleClip.rewind()
-            for ((control, _) in parts) {
-                val bounds = control.bounds
-                if (bounds.width() <= 0 || bounds.height() <= 0) continue
-                capsuleRect.set(bounds)
-                capsuleClip.addRoundRect(
-                    capsuleRect, bounds.height() / 2f, bounds.height() / 2f, Path.Direction.CW,
-                )
+            if (capsuleClipDirty) {
+                capsuleClipDirty = false
+                capsuleClip.rewind()
+                for ((control, _) in parts) {
+                    val bounds = control.bounds
+                    if (bounds.width() <= 0 || bounds.height() <= 0) continue
+                    capsuleRect.set(bounds)
+                    capsuleClip.addRoundRect(
+                        capsuleRect, bounds.height() / 2f, bounds.height() / 2f, Path.Direction.CW,
+                    )
+                }
             }
             if (!capsuleClip.isEmpty) canvas.clipPath(capsuleClip)
-            if (!loggedCapsuleClip) {
-                loggedCapsuleClip = true
-            }
             val stationary = canvas.save()
             for ((control, surface) in parts) {
                 if (surface.motionActive || control.foregroundDx != 0) {
@@ -311,15 +308,24 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         val liveText = if (!categories) {
             legacyKeywordView?.get()?.takeIf { it.isShown }?.let(::textViewLabel) ?: keyword.text
         } else keyword.text
-        keywordPaint.color = if (lastDark) BilibiliVisualPolicy.DARK_FOREGROUND else BilibiliVisualPolicy.LIGHT_FOREGROUND
-        keywordPaint.textSize = keyword.textSizePx
+        val textSize = keyword.textSizePx
             ?: BilibiliTopBarContrast.homeKeywordTextSize(row)
             ?: TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, row.resources.displayMetrics)
         val availableWidth = (keyword.drawRight - keyword.drawLeft).coerceAtLeast(1f)
-        val ellipsized = TextUtils.ellipsize(liveText, keywordPaint, availableWidth, TextUtils.TruncateAt.END)
-        val metrics = keywordPaint.fontMetrics
-        val baseline = keyword.centerY - (metrics.ascent + metrics.descent) / 2f
-        canvas.drawText(ellipsized, 0, ellipsized.length, keyword.drawLeft, baseline, keywordPaint)
+        keywordPaint.color = if (lastDark) BilibiliVisualPolicy.DARK_FOREGROUND else BilibiliVisualPolicy.LIGHT_FOREGROUND
+        keywordPaint.textSize = textSize
+        if (cachedKeywordText != liveText || cachedKeywordWidth != availableWidth || cachedKeywordTextSize != textSize) {
+            cachedKeywordText = liveText
+            cachedKeywordWidth = availableWidth
+            cachedKeywordTextSize = textSize
+            cachedKeywordEllipsized = TextUtils.ellipsize(liveText, keywordPaint, availableWidth, TextUtils.TruncateAt.END)
+            val metrics = keywordPaint.fontMetrics
+            cachedKeywordBaselineOffset = -(metrics.ascent + metrics.descent) / 2f
+        }
+        canvas.drawText(
+            cachedKeywordEllipsized, 0, cachedKeywordEllipsized.length,
+            keyword.drawLeft, keyword.centerY + cachedKeywordBaselineOffset, keywordPaint,
+        )
     }
 
     private fun discover(nativeCategory: View?): List<Control> {
@@ -696,6 +702,9 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
         restoreSearchBackground()
         parts.forEach { release(it.surface) }
         parts.clear()
+        surfaceList = emptyList()
+        capsuleClipDirty = true
+        cachedKeywordText = null
         legacyKeywordView = null
         legacyKeywordText = null
         foreground?.discardDisplayList()
@@ -710,7 +719,7 @@ internal class BilibiliSegmentedTopBar(private val row: View, private val catego
     }
 
     override fun draw(canvas: Canvas) {
-        val surfaces = parts.map { it.surface }
+        val surfaces = surfaceList
         if (!categories || parts.none { it.control.search && !bounds.contains(it.control.bounds) }) {
             fusion.drawSurfaces(canvas, bounds, surfaces)
             return

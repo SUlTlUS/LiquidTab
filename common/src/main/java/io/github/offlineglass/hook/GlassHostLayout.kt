@@ -281,40 +281,6 @@ internal fun Path.setBottomBarSquircle(rect: RectF, radius: Float, smoothing: Fl
 
 }
 
-
-
-internal fun android.graphics.drawable.Drawable.toBitmapSafely(w: Int, h: Int): Bitmap? {
-
-    if (w <= 0 || h <= 0) return null
-
-    return runCatching {
-
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-
-        val canvas = Canvas(bmp)
-
-        val oldBounds = bounds
-
-        setBounds(0, 0, w, h)
-
-        try {
-
-            draw(canvas)
-
-        } finally {
-
-            bounds = oldBounds
-
-        }
-
-        bmp
-
-    }.getOrNull()
-
-}
-
-
-
 /**
 
  * Shared device-tilt tracker driving the bloom-stroke primary light, ported
@@ -963,21 +929,24 @@ internal val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private var drawingHiddenNavigationForOptics = false
     private var lastAppVideoBackdropEpoch = -1
+    private var cachedSystemNightMode: Boolean? = null
+    private var lastSystemNightModeCheck = 0L
 
+    private var outerLensShader: RuntimeShader? = null
 
-    private var outerLensShader = createRuntimeShader(ROUNDED_RECT_REFRACTION_SHADER, "outer")
+    private var combinedOuterLensShader: RuntimeShader? = null
 
-    private var combinedOuterLensShader = createRuntimeShader(ROUNDED_RECT_REFRACTION_SHADER, "tabs")
+    private var opticalSurfaceOuterLensShader: RuntimeShader? = null
 
-    private var opticalSurfaceOuterLensShader =
+    private var indicatorLensShader: RuntimeShader? = null
 
-        createRuntimeShader(ROUNDED_RECT_REFRACTION_SHADER, "optical-surface-outer")
+    private val outerBloomShader by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching { RuntimeShader(BLOOM_STROKE_DUAL_SHADER) }.getOrNull()
+    }
 
-    private var indicatorLensShader = createRuntimeShader(ROUNDED_RECT_DISPERSION_SHADER, "indicator")
-
-    private val outerBloomShader = runCatching { RuntimeShader(BLOOM_STROKE_DUAL_SHADER) }.getOrNull()
-
-    private val indicatorBloomShader = runCatching { RuntimeShader(BLOOM_STROKE_DUAL_SHADER) }.getOrNull()
+    private val indicatorBloomShader by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching { RuntimeShader(BLOOM_STROKE_DUAL_SHADER) }.getOrNull()
+    }
 
     private var bloomTiltRegistered = false
 
@@ -2823,6 +2792,8 @@ internal fun syncOpticalVisibilityCompanions() {
         detectedContentDark = null
 
         lastThemeProbe = 0L
+        cachedSystemNightMode = null
+        lastSystemNightModeCheck = 0L
 
         beginThemeTransition()
 
@@ -3504,11 +3475,13 @@ internal fun syncOpticalVisibilityCompanions() {
 
                 selectedIndex = effectiveResolved
 
-                animateToIndex(
-                    effectiveResolved,
-                    includePress = !touching,
-                    prioritizePageTransition = false,
-                )
+                if (meloXChrome == null) {
+                    animateToIndex(
+                        effectiveResolved,
+                        includePress = !touching,
+                        prioritizePageTransition = false,
+                    )
+                }
 
             }
 
@@ -4168,7 +4141,16 @@ internal fun syncOpticalVisibilityCompanions() {
 
         val now = SystemClock.uptimeMillis()
 
-        if (configPollPending || now - lastConfigPoll < CONFIG_POLL_INTERVAL_MS) return
+        val pollInterval = if (configSyncBroadcastRegistered &&
+            targetAdapter?.synchronousConfigPolling != true &&
+            lastConfigPoll != 0L
+        ) {
+            60_000L
+        } else {
+            CONFIG_POLL_INTERVAL_MS
+        }
+
+        if (configPollPending || now - lastConfigPoll < pollInterval) return
 
         lastConfigPoll = now
 
@@ -4353,6 +4335,7 @@ internal fun syncOpticalVisibilityCompanions() {
      */
 
     private fun maybeRefreshNavigationSnapshot() {
+        if (meloXChrome != null && targetAdapter?.preserveMeloXNativeSlotContent != true) return
 
         val probeTime = SystemClock.uptimeMillis()
         if (navigationSnapshot?.isRecycled == false &&
@@ -5692,6 +5675,7 @@ context.packageName.takeIf { targetAdapter?.projectedNavigationScale != 1f } ->
 
 
     private fun configureGlassEffects() {
+        if (meloXChrome != null) return
 
         // A solid bar never draws the captured backdrop. Avoid constructing
         // GPU blur/shader chains during tab switches or theme updates.
@@ -10373,27 +10357,30 @@ internal fun isDarkGlass(): Boolean {
 
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) return true
 
+        val now = SystemClock.uptimeMillis()
+        cachedSystemNightMode?.let { cached ->
+            if (now - lastSystemNightModeCheck < 5_000L) return cached
+        }
+
         // 3. Check UiModeManager (standard Android API)
 
         val umm = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
 
-        if (umm?.nightMode == android.app.UiModeManager.MODE_NIGHT_YES) return true
-
-        // 4. MIUI fallback: dark mode stored in Settings.Global
-
-        return try {
-
-            android.provider.Settings.Global.getInt(
-
-                context.contentResolver, "dark_mode", 0
-
-            ) == 1
-
-        } catch (e: Exception) {
-
-            false
-
+        val detected = if (umm?.nightMode == android.app.UiModeManager.MODE_NIGHT_YES) {
+            true
+        } else {
+            // 4. MIUI fallback: dark mode stored in Settings.Global
+            try {
+                android.provider.Settings.Global.getInt(
+                    context.contentResolver, "dark_mode", 0
+                ) == 1
+            } catch (e: Exception) {
+                false
+            }
         }
+        cachedSystemNightMode = detected
+        lastSystemNightModeCheck = now
+        return detected
 
     }
 

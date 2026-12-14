@@ -217,17 +217,16 @@ internal object BilibiliCommentCompose {
                                 val children = args?.getOrNull(1) as? List<*>
                                 val pageMeasure = method.name.startsWith("measure-") &&
                                     !children.isNullOrEmpty() && scope.state.isPageViewport(
-                                        maxWidth.invoke(null, args!![2]) as Int, maxHeight.invoke(null, args[2]) as Int)
+                                        maxWidth.invoke(null, args[2]) as Int, maxHeight.invoke(null, args[2]) as Int)
                                 if (pageMeasure) {
-                                    scope.state.nativeOnly = children?.size != 2 && children?.size != 3
-                                    if (children?.size == 3 && scope.state.enabled) {
+                                    scope.state.nativeOnly = children.size != 2 && children.size != 3
+                                    if (children.size == 3 && scope.state.enabled) {
                                         val result = replyLayout?.measure(args[0]!!, children, args[2] as Long)
                                         scope.state.nativeOnly = result == null
                                         if (result != null) return@newProxyInstance result
                                     }
                                 }
-                                val overlay = pageMeasure && scope.state.enabled && children?.size == 2
-                                if (overlay) scope.state.overlayApplied()
+                                val overlay = pageMeasure && scope.state.enabled && children.size == 2
                                 try { BilibiliComposeInsets.withNativePadding(false) {
                                     method.invoke(if (overlay) boxPolicy else native, *(args ?: emptyArray()))
                                 } }
@@ -398,18 +397,12 @@ internal object BilibiliCommentCompose {
                 width >= it.width * 0.9f && height >= it.height * 0.9f
         } == true
 
-        fun overlayApplied() = Unit
-
         fun bind(view: View) {
             if (host.get() === view) return
             glass?.release()
             host = WeakReference(view)
             glass = BilibiliCommentBarGlass(view, compose = true)
             emojiPositioned = false
-        }
-
-        private fun canvasField(scope: Any): Pair<Any, java.lang.reflect.Field> {
-            return BilibiliCanvasAccess.resolve(scope)
         }
 
         private fun position(canvas: Canvas): FloatArray {
@@ -432,7 +425,7 @@ internal object BilibiliCommentCompose {
             if (!enabled) { XposedHelpers.callMethod(scope, "drawContent"); return }
             var drawn = false
             runCatching {
-                val (owner, field) = canvasField(scope)
+                val (owner, field) = BilibiliCanvasAccess.resolve(scope)
                 val output = field.get(owner) as Canvas
                 if (!output.isHardwareAccelerated) return@runCatching
                 val values = position(output)
@@ -493,7 +486,7 @@ internal object BilibiliCommentCompose {
                 val size = XposedHelpers.callMethod(scope, "getSize-NH-jbRc") as Long
                 val width = Float.fromBits((size ushr 32).toInt()).roundToInt()
                 val height = Float.fromBits(size.toInt()).roundToInt()
-                val (canvasOwner, field) = canvasField(scope)
+                val (canvasOwner, field) = BilibiliCanvasAccess.resolve(scope)
                 val canvas = field.get(canvasOwner) as Canvas
                 val values = position(canvas)
                 if (capsule && emoji) {

@@ -49,12 +49,18 @@ internal object BilibiliPlaybackHeaderHooks {
         val previous = WeakHashMap<XC_MethodHook.MethodHookParam, View?>()
         XposedBridge.hookAllMethods(owner, "dispatchDraw", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                if (inputs.isEmpty()) return
                 previous[param] = drawing.get()
-                val view = param.thisObject as View
-                drawing.set(generateSequence(view as View?) { it.parent as? View }
-                    .firstOrNull { inputs[it] == true })
+                var cur = param.thisObject as? View
+                var matched: View? = null
+                while (cur != null) {
+                    if (inputs[cur] == true) { matched = cur; break }
+                    cur = cur.parent as? View
+                }
+                drawing.set(matched)
             }
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (previous.isEmpty()) return
                 drawing.set(previous.remove(param))
             }
         })

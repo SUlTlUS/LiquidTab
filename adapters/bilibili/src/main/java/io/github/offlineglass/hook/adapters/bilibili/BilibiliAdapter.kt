@@ -141,11 +141,6 @@ internal object BilibiliAdapter : TargetAdapter {
                 return changed
             }
 
-            private fun navigationLabel(slot: View): TextView? = navigationLabels.firstNotNullOfOrNull { name ->
-                val id = slot.biliId(name)
-                if (id == View.NO_ID) null else slot.findViewById<View>(id) as? TextView
-            }
-
             override fun drawMeloXNativeSlotForeground(
                 canvas: Canvas,
                 source: ViewGroup,
@@ -746,7 +741,6 @@ internal object BilibiliAdapter : TargetAdapter {
         maxOf(rootHeight ?: 0, displayHeight)
 
     const val PUBLISH_INDEX = 2
-    const val SHOP_INDEX = 3
     private val navigationLabels = listOf("tab_text", "tab_comment")
     private val navigationIcons = listOf("tab_icon", "tab_image", "tab_svg", "bubble_icon", "tab_icon_cover")
     private data class SlotForegroundIcon(

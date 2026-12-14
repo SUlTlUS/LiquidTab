@@ -28,6 +28,7 @@ import io.github.offlineglass.hook.adapters.TargetAdapterRegistry
 import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
 import io.github.offlineglass.targets.TargetSpec
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.WeakHashMap
@@ -153,6 +154,7 @@ object GlassInstaller {
     private val activeHosts = WeakHashMap<Activity, WeakReference<GlassHostLayout>>()
     private val navigationImmersiveApplied = WeakHashMap<Activity, Boolean>()
     private val originalNavigationBarState = WeakHashMap<Activity, NavigationBarState>()
+    private val immersiveStubMethods = WeakHashMap<Class<*>, Method?>()
 
     private data class NavigationBarState(
         val systemUiVisibility: Int,
@@ -201,9 +203,14 @@ object GlassInstaller {
         // already-visible conversation list after the exit animation.
         val requiredFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        val immersiveStub = runCatching {
-            XposedHelpers.callMethod(decor, "getDecorViewImmersiveStub")
-        }.getOrNull()
+        val decorClass = decor.javaClass
+        val stubMethod = if (immersiveStubMethods.containsKey(decorClass)) {
+            immersiveStubMethods[decorClass]
+        } else {
+            runCatching { decorClass.getMethod("getDecorViewImmersiveStub") }.getOrNull()
+                .also { immersiveStubMethods[decorClass] = it }
+        }
+        val immersiveStub = stubMethod?.let { runCatching { it.invoke(decor) }.getOrNull() }
         val original = originalNavigationBarState.getOrPut(activity) {
             NavigationBarState(
                 systemUiVisibility = decor.systemUiVisibility,
@@ -229,36 +236,56 @@ object GlassInstaller {
         if (!enabled) {
             // Adapters whose embedded pages rewrite window flags may request
             // repeated restoration; the default remains a one-shot restore.
-            if (navigationImmersiveApplied[activity] != true &&
+            val wasApplied = navigationImmersiveApplied[activity] == true
+            if (!wasApplied &&
                 TargetAdapterRegistry.forPackage(activity.packageName)?.repeatImmersionRestoreWhileInactive != true &&
                 TargetAdapterRegistry.forPackage(activity.packageName)?.navigationImmersionOverride != false
             ) return
+            var restored = wasApplied
             runCatching {
                 immersiveStub?.let { stub ->
-                    XposedHelpers.callMethod(
-                        stub,
-                        "setForceImmersiveNavBar",
-                        original.miuiForceImmersive ?: false,
-                    )
-                    XposedHelpers.callMethod(decor, "updateColorViews", null, false)
+                    val targetForce = original.miuiForceImmersive ?: false
+                    val currentForce = runCatching {
+                        XposedHelpers.callMethod(stub, "isForceImmersive") as? Boolean
+                    }.getOrNull()
+                    if (currentForce == null || currentForce != targetForce) {
+                        XposedHelpers.callMethod(stub, "setForceImmersiveNavBar", targetForce)
+                        XposedHelpers.callMethod(decor, "updateColorViews", null, false)
+                        restored = true
+                    }
                 }
             }
             // Preserve unrelated flags that WeChat may have changed while
             // restoring only the two navigation-layout bits LiquidTab owns.
-            decor.systemUiVisibility =
-                (decor.systemUiVisibility and requiredFlags.inv()) or
-                    (original.systemUiVisibility and requiredFlags)
-            window.navigationBarColor = original.navigationBarColor
+            val currentFlags = decor.systemUiVisibility
+            val targetFlags = (currentFlags and requiredFlags.inv()) or
+                (original.systemUiVisibility and requiredFlags)
+            if (currentFlags != targetFlags) {
+                decor.systemUiVisibility = targetFlags
+                restored = true
+            }
+            if (window.navigationBarColor != original.navigationBarColor) {
+                window.navigationBarColor = original.navigationBarColor
+                restored = true
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                original.navigationBarDividerColor?.let { window.navigationBarDividerColor = it }
+                original.navigationBarDividerColor?.let {
+                    if (window.navigationBarDividerColor != it) {
+                        window.navigationBarDividerColor = it
+                        restored = true
+                    }
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 original.navigationBarContrastEnforced?.let {
-                    window.isNavigationBarContrastEnforced = it
+                    if (window.isNavigationBarContrastEnforced != it) {
+                        window.isNavigationBarContrastEnforced = it
+                        restored = true
+                    }
                 }
             }
             navigationImmersiveApplied[activity] = false
-            decor.requestApplyInsets()
+            if (restored) decor.requestApplyInsets()
             return
         }
 

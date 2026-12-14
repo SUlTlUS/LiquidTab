@@ -16,7 +16,7 @@
 
 package io.github.offlineglass.rendering
 
-// Adapted from liquidglass_sketch; see docs/TOP_GLASS_SKETCH.md.
+// Adapted from liquidglass_sketch; see docs/architecture/TOP_GLASS_SKETCH.md.
 
 
 private const val RoundedRectSDF = """
@@ -201,18 +201,4 @@ half4 main(float2 coord) {
     float intensity = pow(abs(d), falloff);
     float t = step(0.0, d);
     return half4(t, t, t, 1.0) * intensity;
-}"""
-
-
-internal const val GammaAdjustmentShaderString = """
-uniform shader content;
-
-uniform float power;
-
-half4 main(float2 coord) {
-    half4 color = content.eval(coord);
-    color.r = pow(color.r, power);
-    color.g = pow(color.g, power);
-    color.b = pow(color.b, power);
-    return color;
 }"""
