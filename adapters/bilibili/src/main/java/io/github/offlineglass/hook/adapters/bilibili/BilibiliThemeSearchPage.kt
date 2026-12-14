@@ -54,7 +54,7 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
     private var hasMore = false
     private var busy = false
     private var openingPartsPage = false
-    private var downloadedMode = false
+    private var downloadedMode = true
 
     private data class Row(
         val key: String,
@@ -98,24 +98,24 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
                     images = sketchCovers,
                     keyword = keywordInput.value,
                     onClose = ::dismiss,
-                    onSearchTab = ::openSearch,
+                    onSearchTab = {},
                     onDownloadedTab = { openDownloads() },
                     onKeyword = { keywordInput.value = it },
-                    onSearch = { search(false) },
+                    onSearch = {},
                     onOpenRow = { index ->
                         if (!busy) {
-                            if (downloadedMode) downloads.getOrNull(index)?.let(::showLocalDetails)
-                            else results.getOrNull(index)?.let(::select)
+                            downloads.getOrNull(index)?.let(::showLocalDetails)
                         }
                     },
                     onDeleteRow = { index ->
                         if (downloadedMode && !busy) downloads.getOrNull(index)?.let(::confirmRemove)
                     },
                     onLoadCover = ::loadSketchCover,
-                    onMore = { search(true) },
+                    onMore = {},
                     onParts = ::openPartsPage,
                     onClear = { clearSkin() },
                     onImport = ::pickImport,
+                    onImportFormat = ::showImportFormat,
                     onExport = ::exportCurrent,
                 )
             }
@@ -170,22 +170,6 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
                     covers.put(tag, bitmap)
                     sketchCovers[tag] = bitmap.asImageBitmap()
                 }
-                // An older installed skin may contain the former 360x240 cropped
-                // cover. Refresh from the original-ratio CDN URL, without
-                // blocking the offline thumbnail or replacing its artwork.
-                val address = row.cover?.takeIf { row.localCover && it.isNotBlank() }
-                if (address != null) {
-                    val refreshed = withContext(Dispatchers.IO) {
-                        if (BilibiliSkinLibrary.cachedCover(owner, address) == null)
-                            cachedOrDownload(address)?.let(BilibiliSkinLibrary::decodeCover)
-                        else null
-                    }
-                    if (refreshed != null) {
-                        failed.remove(tag)
-                        covers.put(tag, refreshed)
-                        sketchCovers[tag] = refreshed.asImageBitmap()
-                    }
-                }
             } finally {
                 inFlight.remove(tag)
             }
@@ -221,8 +205,8 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         downloadedMode = true
         updateTabs()
         refreshRows()
-        statusText = if (downloads.isEmpty()) "还没有下载过主题，先在在线搜索里下载一套"
-            else "已下载 ${downloads.size} 套 · 点击查看详情，长按删除"
+        statusText = if (downloads.isEmpty()) "还没有本地皮肤，请导入皮肤包"
+            else "本地皮肤 ${downloads.size} 套 · 点击查看详情，长按删除"
     }
 
     private fun search(append: Boolean) {
@@ -314,9 +298,6 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         detail.setMaterials(materials)
         detail.finishPreviewLoading()
         detail.show()
-        // Prefer the original CDN poster; older local archives may contain a
-        // legacy cropped thumbnail. Stored artwork remains the offline fallback.
-        loadDetailCover(detail, Row(entry.key, entry.name, entry.cover, null, true, ""))
     }
 
     private fun featureLines(images: Set<String>, extras: Set<String>): List<String> =
@@ -713,6 +694,54 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
         statusText = if (wasCurrent) "已删除并恢复默认皮肤" else "已删除 ${entry.name}"
     }
 
+    private fun showImportFormat() {
+        AlertDialog.Builder(host)
+            .setTitle("如何制作皮肤包")
+            .setMessage(
+                "静态背景、封面和效果图建议使用 JPG，需要透明背景的图标请使用 PNG。\n\n" +
+                    "下方只列出素材名，打包时可以保留格式后缀，例如 head_bg.jpg、tail_icon_main.png、loading.webp、mine_video.mp4。无后缀文件也能导入，同一素材只放一份。\n\n" +
+                    "1. 准备清单\n新建 UTF-8 文本文件，文件名必须保留为 manifest.properties，内容例如：\n\n" +
+                    "format=liquidtab-bilibili-skin-1\ngroup=我的主题\nname=蓝色皮肤\n\n" +
+                    "第一行必须原样填写；group 是分组名，name 是皮肤名，两项都不能为空。\n\n" +
+                    "2. 准备图片\n新建 images 文件夹，至少放入一张图片，按下列名称命名。\n\n" +
+                    "背景（以下分辨率为参考，不是固定要求）：\n" +
+                    "head_bg：顶部背景，参考 1242 × 264\nhead_tab_bg：顶部标签背景，参考 375 × 40\ntail_bg：底栏背景，参考 1242 × 249\n\n" +
+                    "完整底栏按首页、动态、发布、会员购、我的排列，每个位置提供普通 / 选中两张图；参考尺寸均为 180 × 135：\n" +
+                    "首页：tail_icon_main / tail_icon_selected_main\n" +
+                    "动态：tail_icon_channel / tail_icon_selected_channel\n" +
+                    "发布：tail_icon_pub_btn_bg / tail_icon_selected_pub_btn_bg\n" +
+                    "会员购：tail_icon_shop / tail_icon_selected_shop\n" +
+                    "我的：tail_icon_myself / tail_icon_selected_myself\n\n" +
+                    "基础图片支持 JPG、PNG、WebP、GIF，每张最多 2 MiB。图标的宽 × 高不超过 512 × 512，背景的宽 × 高不超过 2048 × 2048；非正方形图片按宽高乘积判断。\n\n" +
+                    "3. 可选文件\n根目录可放 cover.jpg（封面，参考 177 × 256）和 effect-preview.jpg（效果图，参考 192 × 256）。\n\n" +
+                    "扩展素材放在 extras 文件夹，均可选，每项最多 16 MiB。以下名称须完全一致：\n\n" +
+                    "我的页背景：\n" +
+                    "mine_bg：普通静态背景图片，本示例未包含\n" +
+                    "mine_squared_bg：静态背景图片，参考 1242 × 1074\n" +
+                    "mine_video：动态背景，文件内容为 MP4 视频，参考 1242 × 1074；如需循环，在清单中添加 mineLoop=true\n\n" +
+                    "下拉刷新：\n" +
+                    "loading：刷新动画，示例为 300 × 300 的动态 WebP\n" +
+                    "loading_frame：刷新动画序列帧长图，示例为 6000 × 300（20 帧，每帧 300 × 300），也可作为备选素材\n\n" +
+                    "播放器进度条：\n" +
+                    "play_left：拖动图标左侧素材，参考 72 × 72\n" +
+                    "play_middle：拖动图标中间素材，参考 72 × 72\n" +
+                    "play_right：拖动图标右侧素材，参考 72 × 72\n" +
+                    "play_preview：静态预览图，参考 360 × 360，也可作为中间素材的备选\n" +
+                    "play_drag_icon：拖动图标兼容素材，本示例未包含\n" +
+                    "play_icon：播放器图标兼容素材，本示例未包含\n\n" +
+                    "底栏选中动画（SVGA 格式，放在 extras 文件夹内，与 images 中的选中图片同名）：\n" +
+                    "tail_icon_selected_main：首页\n" +
+                    "tail_icon_selected_channel：动态\n" +
+                    "tail_icon_selected_shop：会员购\n" +
+                    "tail_icon_selected_myself：我的\n\n" +
+                    "4. 打包并导入\n将 manifest.properties、images 和可选素材放在同一目录，选中这些文件或整个主题文件夹压缩为 ZIP。例如：\n\n" +
+                    "皮肤.zip\n├─ manifest.properties\n├─ images/\n│  ├─ head_bg.jpg\n│  └─ tail_bg.jpg\n├─ extras/\n│  └─ loading.webp\n└─ cover.jpg\n\n" +
+                    "不要加入未列出的文件；解压后总大小最多 80 MiB。回到皮肤页，点击右上角导入按钮选择这个 ZIP。"
+            )
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
     private fun pickImport() {
         if (busy) return
         runCatching {
@@ -826,6 +855,7 @@ internal class BilibiliThemeSearchPage(private val host: Activity) : Dialog(host
             // offline, then refresh the aspect-correct poster asynchronously.
             BilibiliSkinLibrary.coverBytes(owner, row.key)?.takeIf { it.isNotEmpty() }?.let { return it }
             BilibiliSkinLibrary.artworkCover(owner, row.key)?.let { return it }
+            return null
         }
         for (address in listOfNotNull(row.cover, row.fallback).distinct().filter { it.isNotBlank() }) {
             cachedOrDownload(address)?.let { return it }

@@ -8,14 +8,26 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /** Draw-time text correction also covers native Compose paragraphs, without changing models. */
 internal object BilibiliTopBarContrast {
+    private data class TextOwnerCache(
+        val version: Int,
+        val parent: WeakReference<View>?,
+        val row: WeakReference<View>?,
+    )
+
     private val rows = WeakHashMap<View, Boolean>()
     private val homeComposeRows = WeakHashMap<View, Unit>()
+    private val homeActionRows = WeakHashMap<View, Unit>()
+    private val homeKeywordTextSizes = WeakHashMap<View, Float>()
+    private val textOwners = WeakHashMap<View, TextOwnerCache>()
+    private var registrationVersion = 0
     private val scopes = ThreadLocal<ArrayDeque<Boolean>>()
     private val homeScopes = ThreadLocal<ArrayDeque<Boolean>>()
     private val entered = ThreadLocal<ArrayDeque<View>>()
@@ -24,19 +36,38 @@ internal object BilibiliTopBarContrast {
 
     fun darkScope(): Boolean? = scopes.get()?.lastOrNull()
     fun density(): Float? = entered.get()?.lastOrNull()?.resources?.displayMetrics?.density ?: manualDensity.get()
+    fun homeKeywordTextSize(row: View): Float? = homeKeywordTextSizes[row]
 
-    fun register(view: View, dark: Boolean, homeCompose: Boolean = false) {
-        val scopeChanged = if (homeCompose) homeComposeRows.put(view, Unit) == null
+    fun register(
+        view: View,
+        dark: Boolean,
+        homeCompose: Boolean = false,
+        homeAction: Boolean = homeCompose,
+    ) {
+        val composeChanged = if (homeCompose) homeComposeRows.put(view, Unit) == null
             else homeComposeRows.remove(view) != null
-        val changed = rows.put(view, dark) != dark || scopeChanged
-        if (!changed) return
-        if (homeCompose || scopeChanged) BilibiliHomeKeywordContrast.update(view, dark.takeIf { homeCompose })
+        val actionChanged = if (homeAction) homeActionRows.put(view, Unit) == null
+            else homeActionRows.remove(view) != null
+        val changed = rows.put(view, dark) != dark || composeChanged || actionChanged
+        if (!changed) {
+            if (homeCompose && !BilibiliHomeKeywordContrast.isReady) {
+                BilibiliHomeKeywordContrast.update(view, dark)
+            }
+            return
+        }
+        registrationVersion++
+        if (homeCompose || composeChanged) BilibiliHomeKeywordContrast.update(view, dark.takeIf { homeCompose })
         invalidateTree(view)
     }
 
     fun remove(view: View) {
+        homeActionRows.remove(view)
+        homeKeywordTextSizes.remove(view)
         if (homeComposeRows.remove(view) != null) BilibiliHomeKeywordContrast.update(view, null)
-        if (rows.remove(view) != null) invalidateTree(view)
+        if (rows.remove(view) != null) {
+            registrationVersion++
+            invalidateTree(view)
+        }
     }
 
     // Retained text layers must be re-recorded when the palette changes or is restored.
@@ -50,9 +81,9 @@ internal object BilibiliTopBarContrast {
         // Compose descendants draw under their own dispatchDraw callbacks.
         // Carry both the inherited palette and its ownership so home-only
         // hotword correction never leaks into the separate search Activity.
-        val homeRow = if (homeComposeRows.isEmpty()) null else if (homeComposeRows.containsKey(view)) view else
+        val homeRow = if (homeActionRows.isEmpty()) null else if (homeActionRows.containsKey(view)) view else
             generateSequence(view.parent as? View) { it.parent as? View }
-                .firstOrNull { homeComposeRows.containsKey(it) }
+                .firstOrNull { homeActionRows.containsKey(it) }
         val dark = rows[view] ?: homeRow?.let { rows[it] } ?: return
         val views = entered.get() ?: ArrayDeque<View>().also(entered::set)
         val colors = scopes.get() ?: ArrayDeque<Boolean>().also(scopes::set)
@@ -91,6 +122,7 @@ internal object BilibiliTopBarContrast {
         installed = true
         runCatching { BilibiliTopBarIconContrast.install(loader) }
         installHomeComposeScope(loader)
+        installTextViewScope()
         BilibiliHomeKeywordContrast.install(loader)
         val saved = WeakHashMap<XC_MethodHook.MethodHookParam, Pair<Paint, Int>>()
         val hook = object : XC_MethodHook() {
@@ -99,9 +131,25 @@ internal object BilibiliTopBarContrast {
                 val paint = param.args.lastOrNull() as? Paint ?: return
                 val native = paint.color
                 val home = homeScopes.get()?.lastOrNull() == true
+                if (home) {
+                    val size = paint.textSize
+                    if (size > 0f && !homeActionRows.isEmpty()) {
+                        val ownerRow = entered.get()?.lastOrNull()?.let { view ->
+                            if (homeActionRows.containsKey(view)) view
+                            else generateSequence(view.parent as? View) { it.parent as? View }
+                                .firstOrNull { homeActionRows.containsKey(it) }
+                        }
+                        if (ownerRow != null) {
+                            val density = ownerRow.resources.displayMetrics.density
+                            if (size in (10f * density)..(22f * density) && homeKeywordTextSizes[ownerRow] != size) {
+                                homeKeywordTextSizes[ownerRow] = size
+                            }
+                        }
+                    }
+                }
                 var corrected = BilibiliVisualPolicy.topBarText(native, dark)
-                if (home && corrected == native && dark) {
-                    corrected = BilibiliVisualPolicy.homeKeywordText(native, dark)
+                if (home && dark) {
+                    corrected = BilibiliVisualPolicy.homeKeywordText(corrected, dark)
                 }
                 if (paint.shader != null || paint.colorFilter != null) return
                 if (corrected == native) return
@@ -124,7 +172,7 @@ internal object BilibiliTopBarContrast {
             owners.addAll(generateSequence(owner as Class<*>?) { it.superclass }.toList())
         }
         owners.forEach { type ->
-            for (name in listOf("drawText", "drawTextRun", "drawTextOnPath")) {
+            for (name in listOf("drawText", "drawTextRun", "drawTextOnPath", "drawGlyphs")) {
                 XposedBridge.hookAllMethods(type, name, hook)
             }
         }
@@ -217,7 +265,11 @@ internal object BilibiliTopBarContrast {
 
     private fun installHomeComposeScope(loader: ClassLoader) {
         runCatching {
-            val owner = Class.forName("androidx.compose.ui.platform.AndroidComposeView", false, loader)
+            val owner = Class.forName(
+                composeClass("androidx", "compose", "ui", "platform", "AndroidComposeView"),
+                false,
+                loader,
+            )
             val entries = WeakHashMap<XC_MethodHook.MethodHookParam, View>()
             // Newer Compose builds inherit dispatchDraw from ViewGroup; the
             // shared dispatch hook then covers the Compose row already, so no
@@ -231,11 +283,12 @@ internal object BilibiliTopBarContrast {
             val draw = declaring.getDeclaredMethod("dispatchDraw", Canvas::class.java)
             XposedBridge.hookMethod(draw, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (rows.isEmpty()) return
                     val view = param.thisObject as? View ?: return
                     // Compose can record dirty owned layers inside this draw
                     // before entering the framework ViewGroup dispatch hook.
                     val row = generateSequence(view.parent as? View) { it.parent as? View }
-                        .firstOrNull { homeComposeRows.containsKey(it) } ?: return
+                        .firstOrNull { rows.containsKey(it) } ?: return
                     begin(row)
                     entries[param] = row
                 }
@@ -244,6 +297,45 @@ internal object BilibiliTopBarContrast {
                     entries.remove(param)?.let(::end)
                 }
             })
+        }.onFailure {
+            XposedBridge.log("[LiquidTab][TopBar] home Compose scope unavailable: $it")
+        }
+    }
+
+    /** Hardware-accelerated child TextViews re-record their RenderNode without entering row.dispatchDraw. */
+    private fun installTextViewScope() {
+        runCatching {
+            val draw = TextView::class.java.getDeclaredMethod("onDraw", Canvas::class.java)
+            val entries = WeakHashMap<XC_MethodHook.MethodHookParam, View>()
+            XposedBridge.hookMethod(draw, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (rows.isEmpty() || scopes.get()?.isNotEmpty() == true) return
+                    val view = param.thisObject as? View ?: return
+                    val parent = view.parent as? View
+                    val cached = textOwners[view]
+                    val row = if (cached != null && cached.version == registrationVersion && cached.parent?.get() === parent) {
+                        cached.row?.get()?.takeIf { rows.containsKey(it) } ?: return
+                    } else {
+                        val resolved = generateSequence(parent) { it.parent as? View }
+                            .firstOrNull { rows.containsKey(it) }
+                        textOwners[view] = TextOwnerCache(
+                            registrationVersion,
+                            parent?.let(::WeakReference),
+                            resolved?.let(::WeakReference),
+                        )
+                        resolved ?: return
+                    }
+                    begin(row)
+                    entries[param] = row
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (entries.isEmpty()) return
+                    entries.remove(param)?.let(::end)
+                }
+            })
+        }.onFailure {
+            XposedBridge.log("[LiquidTab][TopBar] TextView contrast scope unavailable: $it")
         }
     }
 }

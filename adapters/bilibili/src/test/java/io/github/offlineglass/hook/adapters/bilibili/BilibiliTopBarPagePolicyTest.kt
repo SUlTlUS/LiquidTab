@@ -97,5 +97,87 @@ class BilibiliTopBarPagePolicyTest {
         assertNull(BilibiliSearchVisualPolicy.underlapGeometry(-1, 152, 80, 2f))
         assertNull(BilibiliSearchVisualPolicy.underlapGeometry(152, 152, 80, 2f, -1))
     }
+
+    @Test fun geometryGuardMapsRelativePaddingAndMarginsForLtrAndRtl() {
+        assertArrayEquals(
+            intArrayOf(33, 12, 44, 8),
+            BilibiliSearchGeometryGuard.resolvePhysicalPadding(33, 12, 44, 8, rtl = false),
+        )
+        assertArrayEquals(
+            intArrayOf(44, 12, 33, 8),
+            BilibiliSearchGeometryGuard.resolvePhysicalPadding(33, 12, 44, 8, rtl = true),
+        )
+        assertArrayEquals(
+            intArrayOf(28, 0, 16, 0),
+            BilibiliSearchGeometryGuard.resolvePhysicalMargins(28, 0, 16, 0, rtl = false),
+        )
+        assertArrayEquals(
+            intArrayOf(16, 0, 28, 0),
+            BilibiliSearchGeometryGuard.resolvePhysicalMargins(28, 0, 16, 0, rtl = true),
+        )
+    }
+
+    @Test fun headerControlsPaddedCheckDetectsHostEdgeToEdgeReset() {
+        assertTrue(
+            BilibiliSearchVisualPolicy.areHeaderControlsPadded(
+                rowWidth = 1272,
+                expectedInset = 33,
+                rowPaddingStart = 33,
+                rowPaddingEnd = 33,
+                backLeft = 33,
+                backRight = 154,
+                fieldLeft = 182,
+                fieldRight = 1090,
+                actionLeft = 1118,
+                actionRight = 1239,
+            ),
+        )
+        assertFalse(
+            BilibiliSearchVisualPolicy.areHeaderControlsPadded(
+                rowWidth = 1272,
+                expectedInset = 33,
+                rowPaddingStart = 0,
+                rowPaddingEnd = 0,
+                backLeft = 0,
+                backRight = 121,
+                fieldLeft = 121,
+                fieldRight = 1151,
+                actionLeft = 1151,
+                actionRight = 1272,
+            ),
+        )
+        assertFalse(
+            BilibiliSearchVisualPolicy.areHeaderControlsPadded(
+                rowWidth = 1272,
+                expectedInset = 33,
+                rowPaddingStart = 33,
+                rowPaddingEnd = 33,
+                backLeft = 0,
+                backRight = 121,
+                fieldLeft = 149,
+                fieldRight = 1090,
+                actionLeft = 1118,
+                actionRight = 1239,
+            ),
+        )
+    }
+
+    @Test fun fallbackHeaderBoundsMatchesStandardCapsuleGeometry() {
+        val geometry = checkNotNull(BilibiliSearchVisualPolicy.capsuleGeometry(1272, 2.75f, 228))
+        val bounds = checkNotNull(BilibiliSearchVisualPolicy.fallbackHeaderBounds(geometry))
+        assertEquals(33, bounds.backLeft)
+        assertEquals(168, bounds.backTop)
+        assertEquals(154, bounds.backRight)
+        assertEquals(289, bounds.backBottom)
+        assertEquals(182, bounds.fieldLeft)
+        assertEquals(168, bounds.fieldTop)
+        assertEquals(1239, bounds.fieldRight)
+        assertEquals(289, bounds.fieldBottom)
+        assertNull(
+            BilibiliSearchVisualPolicy.fallbackHeaderBounds(
+                BilibiliSearchVisualPolicy.CapsuleGeometry(0, 0, emptyList()),
+            ),
+        )
+    }
 }
 

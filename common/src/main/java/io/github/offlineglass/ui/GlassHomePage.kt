@@ -41,12 +41,9 @@ internal fun GlassHomePage(settings: ManagerSettings, padding: PaddingValues, op
         }
         item("community") {
             ManagerGlassSection {
-                Ios27ListRows(listOf(ManagerHomeSubpage.DONATION, ManagerHomeSubpage.ACKNOWLEDGEMENTS)) { page ->
-                    Ios27ListRow(if (page == ManagerHomeSubpage.DONATION) "请作者喝杯咖啡" else "致谢",
-                        subtitle = if (page == ManagerHomeSubpage.DONATION) "如果 LiquidTab 对你有帮助，欢迎支持作者" else "查看本模块使用的开源项目与依赖",
-                        leading = { ManagerHomeLeadingIcon(if (page == ManagerHomeSubpage.DONATION) Icons.Default.Coffee else Icons.Default.LocalFlorist) },
-                        onClick = { open(page) })
-                }
+                Ios27ListRow("致谢", subtitle = "查看本模块使用的开源项目与依赖",
+                    leading = { ManagerHomeLeadingIcon(Icons.Default.LocalFlorist) },
+                    onClick = { open(ManagerHomeSubpage.ACKNOWLEDGEMENTS) })
             }
         }
         item("about") {

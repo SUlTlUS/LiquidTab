@@ -218,6 +218,7 @@ internal fun BilibiliThemeSketchScreen(
     onParts: () -> Unit,
     onClear: () -> Unit,
     onImport: () -> Unit,
+    onImportFormat: () -> Unit,
     onExport: () -> Unit,
 ) {
     BilibiliSketchTheme(dark) {
@@ -243,6 +244,11 @@ internal fun BilibiliThemeSketchScreen(
                                 Spacer(Modifier.height(4.dp))
                                 Text(state.status.ifBlank { "探索与管理你的皮肤收藏" },
                                     color = colors.secondaryLabel, fontSize = 13.sp, lineHeight = 19.sp)
+                                Spacer(Modifier.height(6.dp))
+                                Text("皮肤包格式与文件摆放说明 ›",
+                                    color = colors.accent, fontSize = 13.sp, lineHeight = 19.sp,
+                                    modifier = Modifier.combinedClickable(onClick = onImportFormat, onLongClick = null)
+                                        .padding(vertical = 4.dp))
                             }
                         }
                         if (!state.downloaded) {
@@ -280,7 +286,7 @@ internal fun BilibiliThemeSketchScreen(
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Row(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (state.downloaded) "已下载皮肤" else "在线主题",
+                                Text(if (state.downloaded) "本地皮肤" else "在线主题",
                                     color = colors.label, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f))
                                 Text("${state.rows.size} 项", color = colors.secondaryLabel, fontSize = 13.sp)
@@ -293,7 +299,7 @@ internal fun BilibiliThemeSketchScreen(
                                     .background(if (dark) Color(0xFF1C1C1E) else Color.White),
                                     contentAlignment = Alignment.Center) {
                                     Text(if (state.busy) "正在载入…" else if (state.downloaded)
-                                        "还没有下载过皮肤" else "搜索喜欢的主题试试",
+                                        "还没有本地皮肤，点击右上角导入" else "搜索喜欢的主题试试",
                                         color = colors.secondaryLabel, fontSize = 15.sp)
                                 }
                             }
@@ -357,26 +363,6 @@ internal fun BilibiliThemeSketchScreen(
                                 contentPadding = PaddingValues(0.dp)) {
                                 Icon(Icons.Default.RestartAlt, "恢复默认皮肤", tint = colors.label)
                             }
-                        }
-                    }
-                }
-                // The library now refracts the fused Goo silhouette itself.
-                GlassButtonGroup(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GlassButton(onClick = onSearchTab, backdrop = backdrop,
-                            modifier = Modifier.weight(1f), height = 52.dp, enabled = !state.busy,
-                            contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("在线搜索",
-                                color = if (!state.downloaded) colors.accent else colors.label,
-                                maxLines = 1, fontSize = 14.sp)
-                        }
-                        GlassButton(onClick = onDownloadedTab, backdrop = backdrop,
-                            modifier = Modifier.weight(1f), height = 52.dp, enabled = !state.busy,
-                            contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("已下载 (${state.downloadCount})",
-                                color = if (state.downloaded) colors.accent else colors.label,
-                                maxLines = 1, fontSize = 14.sp)
                         }
                     }
                 }

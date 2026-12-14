@@ -123,4 +123,64 @@ internal object BilibiliSearchVisualPolicy {
         if (search.width < height) return null
         return CapsuleGeometry(height, centerY - height / 2, listOf(back, search, action))
     }
+
+    data class HeaderCapsuleBounds(
+        val backLeft: Int,
+        val backTop: Int,
+        val backRight: Int,
+        val backBottom: Int,
+        val fieldLeft: Int,
+        val fieldTop: Int,
+        val fieldRight: Int,
+        val fieldBottom: Int,
+    )
+
+    fun areHeaderControlsPadded(
+        rowWidth: Int,
+        expectedInset: Int,
+        rowPaddingStart: Int,
+        rowPaddingEnd: Int,
+        backLeft: Int,
+        backRight: Int,
+        fieldLeft: Int,
+        fieldRight: Int,
+        actionLeft: Int,
+        actionRight: Int,
+    ): Boolean {
+        if (rowWidth <= 0) return false
+        val inset = expectedInset.coerceAtLeast(0)
+        return rowPaddingStart >= inset &&
+            rowPaddingEnd >= inset &&
+            backLeft >= inset &&
+            backRight > backLeft &&
+            fieldLeft > backRight &&
+            fieldRight > fieldLeft &&
+            actionLeft > fieldRight &&
+            actionRight > actionLeft &&
+            actionRight <= rowWidth - inset
+    }
+
+    fun fallbackHeaderBounds(geometry: CapsuleGeometry): HeaderCapsuleBounds? {
+        if (geometry.spans.size < 3 || geometry.height <= 0) return null
+        val back = geometry.spans[0]
+        val field = geometry.spans[1]
+        val action = geometry.spans[2]
+        val top = geometry.top
+        val bottom = top + geometry.height
+        val fieldRight = field.left + mergedFieldWidth(
+            field.width,
+            action.left - field.right,
+            action.width,
+        )
+        return HeaderCapsuleBounds(
+            backLeft = back.left,
+            backTop = top,
+            backRight = back.right,
+            backBottom = bottom,
+            fieldLeft = field.left,
+            fieldTop = top,
+            fieldRight = fieldRight,
+            fieldBottom = bottom,
+        )
+    }
 }

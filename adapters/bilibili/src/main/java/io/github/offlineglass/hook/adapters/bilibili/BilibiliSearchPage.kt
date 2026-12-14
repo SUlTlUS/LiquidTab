@@ -75,6 +75,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
      *  layout on screen -- the flash that looks almost, but not quite, native. */
     private val desiredPadding = LinkedHashMap<View, IntArray>()
     private val desiredMargins = LinkedHashMap<View, IntArray>()
+    private val guardedViews = LinkedHashSet<View>()
     private var geometryRepairs = 0
     private var lastGeometryLog = 0L
     private var geometryDeferrals = 0
@@ -510,6 +511,8 @@ internal class BilibiliSearchPage(private val activity: Activity) :
 
     private fun size(view: View, width: Int, height: Int) {
         remember(view)
+        guardedViews.add(view)
+        BilibiliSearchGeometryGuard.lockSize(view, width, height)
         val p = view.layoutParams
         if (p.width == width && p.height == height) return
         p.width = width
@@ -520,6 +523,8 @@ internal class BilibiliSearchPage(private val activity: Activity) :
 
     private fun padding(view: View, start: Int, top: Int, end: Int, bottom: Int) {
         remember(view)
+        guardedViews.add(view)
+        BilibiliSearchGeometryGuard.lockPadding(view, start, top, end, bottom)
         val target = desiredPadding[view] ?: IntArray(4).also { desiredPadding[view] = it }
         target[0] = start; target[1] = top; target[2] = end; target[3] = bottom
         if (view.paddingStart != start || view.paddingTop != top ||
@@ -532,6 +537,8 @@ internal class BilibiliSearchPage(private val activity: Activity) :
     private fun margins(view: View, start: Int, top: Int, end: Int, bottom: Int) {
         val p = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return
         remember(view)
+        guardedViews.add(view)
+        BilibiliSearchGeometryGuard.lockMargins(view, start, top, end, bottom)
         val target = desiredMargins[view] ?: IntArray(4).also { desiredMargins[view] = it }
         target[0] = start; target[1] = top; target[2] = end; target[3] = bottom
         val rtl = view.layoutDirection == View.LAYOUT_DIRECTION_RTL
@@ -657,12 +664,17 @@ internal class BilibiliSearchPage(private val activity: Activity) :
     }
 
     /** Strip the host's nested plates but leave the root: our glass owns its background. */
-    private fun clearFieldContainers(view: View) {
+    private fun clearFieldContainers(view: View, lock: Boolean = false) {
         if (view !is ViewGroup) return
         for (index in 0 until view.childCount) {
             val child = view.getChildAt(index)
+            if (lock) {
+                remember(child)
+                guardedViews.add(child)
+                BilibiliSearchGeometryGuard.lockBackground(child, null)
+            }
             clearBackground(child)
-            clearFieldContainers(child)
+            clearFieldContainers(child, lock)
         }
     }
 
@@ -762,6 +774,8 @@ internal class BilibiliSearchPage(private val activity: Activity) :
         configSubscription?.close()
         configSubscription = null
         filterChips.clear()
+        BilibiliSearchGeometryGuard.unlockAll(guardedViews)
+        guardedViews.clear()
         desiredPadding.clear()
         desiredMargins.clear()
         geometryDeferrals = 0
@@ -973,7 +987,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
             }
         }
         BilibiliTopBarContrast.register(row, dark)
-        updateHeaderGlass()
+        updateHeaderGlass(geometry)
         // Detach the native AppBar container from layout, then put the blur
         // between the underlapped content and the floating chrome.
         val underlap = if (BilibiliSearchVisualPolicy.UNDERLAP_ENABLED && resultsPager != null && source === resultsPager) {
@@ -1364,6 +1378,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
                 // at window y=0 with its first line behind the search row.
                 desiredMargins.remove(content)
                 desiredPadding.remove(content)
+                BilibiliSearchGeometryGuard.unlockPaddingAndMargins(content)
                 params.topMargin = originalTop
                 content.layoutParams = params
                 layoutChanged = true
@@ -1394,6 +1409,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
         underlapContent?.let { content ->
             desiredMargins.remove(content)
             desiredPadding.remove(content)
+            BilibiliSearchGeometryGuard.unlockPaddingAndMargins(content)
         }
         appBarBehavior = null
         releaseFilterBar()
@@ -1510,7 +1526,7 @@ internal class BilibiliSearchPage(private val activity: Activity) :
      * Child views keep their EditText, listeners and hit boxes but lose their
      * backgrounds, so their ink alone is recorded during dispatchDraw.
      */
-    private fun updateHeaderGlass() {
+    private fun updateHeaderGlass(geometry: BilibiliSearchVisualPolicy.CapsuleGeometry) {
         if (controls.size < 3) return
         val row = header ?: return
         val back = controls[0]
@@ -1521,29 +1537,64 @@ internal class BilibiliSearchPage(private val activity: Activity) :
             BilibiliTopBarHooks.registerInk(row, it)
             XposedBridge.log("[LiquidTab][SearchLayout] home-style ink foreground attached")
         }
-        listOf(back, field, action).forEach(::clearBackground)
-        clearFieldContainers(field)
+        controls.forEach { view ->
+            remember(view)
+            guardedViews.add(view)
+            BilibiliSearchGeometryGuard.lockBackground(view, null)
+            clearBackground(view)
+        }
+        clearFieldContainers(field, lock = true)
+        remember(row)
+        guardedViews.add(row)
+        BilibiliSearchGeometryGuard.lockBackground(row, ink)
         if (row.background !== ink) {
-            remember(row)
             row.background = ink
         }
         // A view-owned background would otherwise clip its children to an
         // empty outline; home does the same for its split row.
         if (row.clipToOutline) row.clipToOutline = false
-        ink.setGeometry(
-            Rect(back.left, back.top, back.right, back.bottom),
-            Rect(
-                field.left, field.top,
-                field.left + BilibiliSearchVisualPolicy.mergedFieldWidth(
-                    field.width, action.left - field.right, action.width,
-                ),
-                field.bottom,
-            ),
+        val expectedInset = geometry.spans.firstOrNull()?.left ?: 0
+        val padded = BilibiliSearchVisualPolicy.areHeaderControlsPadded(
+            rowWidth = row.width,
+            expectedInset = expectedInset,
+            rowPaddingStart = row.paddingStart,
+            rowPaddingEnd = row.paddingEnd,
+            backLeft = back.left,
+            backRight = back.right,
+            fieldLeft = field.left,
+            fieldRight = field.right,
+            actionLeft = action.left,
+            actionRight = action.right,
         )
+        val fallback = if (!padded) BilibiliSearchVisualPolicy.fallbackHeaderBounds(geometry) else null
+        if (fallback != null) {
+            val top = if (back.bottom - back.top == geometry.height && back.top >= row.paddingTop) {
+                back.top
+            } else {
+                row.paddingTop
+            }
+            val bottom = top + geometry.height
+            ink.setGeometry(
+                Rect(fallback.backLeft, top, fallback.backRight, bottom),
+                Rect(fallback.fieldLeft, top, fallback.fieldRight, bottom),
+            )
+        } else {
+            ink.setGeometry(
+                Rect(back.left, back.top, back.right, back.bottom),
+                Rect(
+                    field.left, field.top,
+                    field.left + BilibiliSearchVisualPolicy.mergedFieldWidth(
+                        field.width, action.left - field.right, action.width,
+                    ),
+                    field.bottom,
+                ),
+            )
+        }
     }
 
     private fun releaseHeaderGlass() {
         headerInk?.let { ink ->
+            BilibiliSearchGeometryGuard.unlockBackground(ink.row)
             BilibiliTopBarHooks.registerInk(ink.row, null)
             ink.release()
         }
@@ -1633,6 +1684,8 @@ internal class BilibiliSearchPage(private val activity: Activity) :
     private fun detachViews(restoreNative: Boolean = false) {
         publishHeaderInset(0)
         headerBlur?.let(::removeBlur)
+        BilibiliSearchGeometryGuard.unlockAll(guardedViews)
+        guardedViews.clear()
         desiredPadding.clear()
         desiredMargins.clear()
         geometryDeferrals = 0

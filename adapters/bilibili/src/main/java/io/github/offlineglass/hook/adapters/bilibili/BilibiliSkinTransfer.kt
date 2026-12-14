@@ -81,6 +81,23 @@ internal object BilibiliSkinTransfer {
         }
     }
 
+    private fun entryName(raw: String): String {
+        val stem = raw.substringBeforeLast('.')
+        val suffix = raw.substringAfterLast('.', "").lowercase()
+        val extra = stem.removePrefix("extras/")
+        return when {
+            raw == MANIFEST -> raw
+            stem.startsWith("extras/") && (raw == stem || suffix == "svga") &&
+                "$extra.svga" in BilibiliThemeExtras.ANIMATED_TAB_ICONS -> "$stem.svga"
+            stem == "extras/mine_video" && suffix == "mp4" -> stem
+            suffix !in setOf("jpg", "jpeg", "png", "webp", "gif") -> raw
+            stem == POSTER || stem == EFFECT_PREVIEW || stem.startsWith("images/") -> stem
+            stem.startsWith("extras/") && extra != BilibiliThemeExtras.MINE_VIDEO &&
+                !extra.contains('.') -> stem
+            else -> raw
+        }
+    }
+
     /** Reject unknown paths, duplicates and decompression bombs before writing anything. */
     fun read(input: InputStream): Package {
         var props: Properties? = null
@@ -89,13 +106,29 @@ internal object BilibiliSkinTransfer {
         val images = mutableMapOf<String, ByteArray>()
         val extras = mutableMapOf<String, ByteArray>()
         val visited = mutableSetOf<String>()
+        var prefix: String? = null
         var total = 0L
         ZipInputStream(input).use { zip ->
             var item = zip.nextEntry
             while (item != null) {
-                val name = item.name
-                require(!item.isDirectory && visited.add(name) && visited.size <= MAX_ENTRIES) {
+                val raw = item.name
+                val root = prefix ?: run {
+                    val first = raw.substringBefore('/')
+                    check(first.isNotBlank() && first != "." && first != ".." &&
+                        '\\' !in first && ':' !in first) { "皮肤包目录无效" }
+                    if ('/' in raw && first != "images" && first != "extras") "$first/" else ""
+                }.also { prefix = it }
+                require(raw.startsWith(root)) { "请将所有皮肤文件放在同一目录中" }
+                val name = entryName(raw.removePrefix(root))
+                require(visited.add(name) && visited.size <= MAX_ENTRIES) {
                     "皮肤包内含重复或无效文件"
+                }
+                if (item.isDirectory) {
+                    require(name.isEmpty() || name == "images/" || name == "extras/") { "皮肤包包含不支持的目录" }
+                    require(zip.read() == -1) { "皮肤包目录包含无效数据" }
+                    zip.closeEntry()
+                    item = zip.nextEntry
+                    continue
                 }
                 val limit = when {
                     name == MANIFEST -> 16 * 1024
@@ -110,7 +143,7 @@ internal object BilibiliSkinTransfer {
                 total += bytes.size
                 require(total <= MAX_TOTAL) { "皮肤包体积超过限制" }
                 when {
-                    name == MANIFEST -> props = Properties().also { it.load(ByteArrayInputStream(bytes)) }
+                    name == MANIFEST -> props = Properties().also { it.load(ByteArrayInputStream(bytes).reader(Charsets.UTF_8)) }
                     name == POSTER -> cover = bytes
                     name == EFFECT_PREVIEW -> effectPreview = bytes
                     name.startsWith("images/") -> images[name.removePrefix("images/")] = bytes

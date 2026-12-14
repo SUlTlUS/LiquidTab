@@ -34,11 +34,6 @@ internal fun GlassSettingsPage(
                         else "已保存底栏风格。当前为毛玻璃模式，开启液态玻璃后显示完整风格。")
                 }
             }
-            item("manager-appearance") {
-                GlassSettingGroup("界面") {
-                    GlassSettingSwitch("动态配色", "沿用系统壁纸的强调色。", settings.dynamicColor, actions.setDynamicColor)
-                }
-            }
             item("top-bar") {
                 GlassSettingGroup("顶栏") {
                     BarStylePopupRow("顶栏风格", settings.glass.topGlass.style.title,

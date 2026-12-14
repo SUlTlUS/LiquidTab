@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.View
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.ArrayDeque
@@ -151,6 +152,19 @@ internal object BilibiliNativeSkinHooks {
                 param.result = renderer.copy(original, current, enabled)
             }
         })
+        // Compose's initial GarbHolder is built from getCurGarb(), before its
+        // observer receives any later skin-change callback.
+        val currentGarb = method(manager, "getCurGarb")
+            ?.takeIf { Modifier.isStatic(it.modifiers) && it.returnType == garb }
+        hook(currentGarb, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val current = pass.get() ?: return
+                val read = current.scopes.descendingIterator().asSequence().firstOrNull { it != 0 } ?: return
+                val original = param.result ?: return
+                val enabled = if (frameNavigation) read else read and NAVIGATION.inv()
+                param.result = renderer.copy(original, current, enabled)
+            }
+        })
         val frameHeader = hook(frameChanged, scoped(HEADER or NAVIGATION, 0) {
             if (rendersDirectly) HEADER or REPLACE_HEADER else HEADER
         })
@@ -188,6 +202,19 @@ internal object BilibiliNativeSkinHooks {
         }
         if (followingHeader && toolbarFactory != null) {
             hook(toolbarFactory, scoped(index = 1) { HEADER })
+        }
+
+        // The exhibition page owns the real following-header ImageView. Its
+        // onSkinChange updates text; a separate lifecycle observer calls qg
+        // to update the image through the host's drawable factory.
+        val exhibition = find("com.bilibili.bplus.following.home.ui.exhibition.ExhibitionFragment", loader)
+        val exhibitionChanged = method(exhibition, "onSkinChange", garb)
+        val exhibitionImage = method(exhibition, "qg", garb)?.takeIf { it.returnType == Void.TYPE }
+        val exhibitionHeader = hook(exhibitionImage, scoped(index = 0) { HEADER or REPLACE_HEADER })
+        if (exhibitionHeader) {
+            exhibition?.declaredMethods?.firstOrNull {
+                it.name == "onViewCreated" && it.parameterTypes.firstOrNull() == View::class.java
+            }?.let { hook(it, scoped(HEADER or REPLACE_HEADER)) }
         }
 
         val mine = find(MINE, loader)
@@ -234,7 +261,7 @@ internal object BilibiliNativeSkinHooks {
             hook(method(mineV2ThemeObserver, "onThemeChanged"), scoped(MINE_BACKGROUND))
         }
         val garbInfo = find("com.bilibili.compose.theme.GarbInfo", loader)
-        val toCompose = listOf("ntk0", "vgm0").firstNotNullOfOrNull { name ->
+        val toCompose = listOf("ntk0", "vgm0", "brn0").firstNotNullOfOrNull { name ->
             method(find(name, loader), "a", garb)?.takeIf {
                 Modifier.isStatic(it.modifiers) && it.returnType == garbInfo
             }
@@ -243,16 +270,46 @@ internal object BilibiliNativeSkinHooks {
         val composeObserver = method(find(COMPOSE_OBSERVER, loader), "onSkinChange", garb)
         // The observer constructs the native StateFlow value. Feed it the local Garb
         // directly so live updates do not depend on a converter's obfuscated name.
-        val composeUpdates = hook(composeObserver, scoped(index = 0) { COMPOSE })
+        val composeUpdates = hook(composeObserver, scoped(COMPOSE, index = 0) { COMPOSE })
+        val composeProvider = find("com.bilibili.ctc.provider.GarbObserverImpl", loader)
+        val initialCompose = composeProvider?.declaredMethods?.singleOrNull { candidate ->
+            candidate.parameterTypes.size == 1 &&
+                candidate.parameterTypes[0].name == "kotlinx.coroutines.CoroutineScope" &&
+                candidate.returnType.name == "kotlinx.coroutines.flow.StateFlow"
+        }
+        hook(initialCompose, scoped(COMPOSE))
+        // The official fallback converter is called with empty header paths
+        // when the local Garb ID is not an embedded theme. Supply the paths
+        // from that same Garb so the host can construct its own GarbInfo.
+        val fallback = method(find("brn0", loader), "c", garb, Boolean::class.javaPrimitiveType!!,
+            String::class.java, String::class.java, Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
+            ?.takeIf { Modifier.isStatic(it.modifiers) && it.returnType == garbInfo }
+        hook(fallback, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val current = pass.get() ?: return
+                val id = runCatching { XposedHelpers.callMethod(param.args[0], "getId") as Long }.getOrNull()
+                val paths = BilibiliComposeSkinPolicy.fallbackPaths(
+                    composeScope = current.scopes.any { it and COMPOSE == COMPOSE },
+                    headerEnabled = current.skin.mask and HEADER != 0,
+                    localGarb = id == current.garbId,
+                    head = current.skin.paths["head_bg"],
+                    tab = current.skin.paths["head_tab_bg"],
+                ) ?: return
+                param.args[2] = paths.first
+                param.args[3] = paths.second
+            }
+        })
         val callbacks = listOfNotNull(frameChanged.takeIf { frameHeader }, homeChanged.takeIf { homeHeader },
             followingChanged.takeIf { followingHeader }, mineChanged.takeIf { mineBackground },
             mineV2Changed.takeIf { mineV2Background },
-            composeObserver.takeIf { composeUpdates })
-        notifyHost = visualNotifier(loader, manager, garb, callbacks, ::renderPass)
+            composeObserver.takeIf { composeUpdates }, exhibitionChanged.takeIf { exhibitionHeader })
+        notifyHost = visualNotifier(loader, manager, garb, callbacks, ::renderPass,
+            exhibitionImage.takeIf { exhibitionHeader })
         BilibiliLog.i("native skin: home=$frameHeader, tabs=$homeHeader, navigation=$frameNavigation, rebuild=$rebuildsSlots, " +
             "bottomUpdate=$updatesBottom, following=$followingHeader, mine=$mineBackground, " +
             "mineV2=$mineV2Background, compose=$composeHeader, composeUpdates=$composeUpdates, " +
-            "converter=${toCompose?.declaringClass?.name}, followingFactory=${toolbarFactory?.declaringClass?.name}")
+            "converter=${toCompose?.declaringClass?.name}, followingFactory=${toolbarFactory?.declaringClass?.name}, " +
+            "exhibition=$exhibitionHeader")
     }
 
     fun reload(context: Context, after: () -> Unit = {}) {
@@ -285,7 +342,7 @@ internal object BilibiliNativeSkinHooks {
 
     private fun visualNotifier(
         loader: ClassLoader, manager: Class<*>, garb: Class<*>, callbacks: List<Method>,
-        createPass: (Context) -> Pass,
+        createPass: (Context) -> Pass, exhibitionImage: Method?,
     ): ((Context) -> Unit)? {
         val watcher = find(WATCHER, loader) ?: return null
         val observer = find("$WATCHER\$Observer", loader)?.takeIf { it.isInterface } ?: return null
@@ -313,6 +370,9 @@ internal object BilibiliNativeSkinHooks {
                     } ?: continue
                     runCatching {
                         callback.invoke(item, official)
+                        if (exhibitionImage != null && exhibitionImage.declaringClass.isInstance(item)) {
+                            exhibitionImage.invoke(item, official)
+                        }
                         refreshed += callback.declaringClass.simpleName
                     }
                         .onFailure { BilibiliLog.i("native skin observer ${callback.declaringClass.name}: $it") }

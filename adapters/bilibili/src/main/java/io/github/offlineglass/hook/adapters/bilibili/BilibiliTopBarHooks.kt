@@ -73,6 +73,11 @@ internal object BilibiliTopBarHooks {
         searchSessions.keys.toList().forEach { it.window?.decorView?.postInvalidateOnAnimation() }
     }
 
+    private fun onHomeKeywordChanged(row: View) {
+        (inkRows[row] as? BilibiliSegmentedTopBar)?.refreshGeometry()
+        row.postInvalidateOnAnimation()
+    }
+
     /**
      * Register a row for the shared foreground recording hook. The global
      * ViewGroup hook covers the common case; a host subclass that declares its
@@ -102,7 +107,10 @@ internal object BilibiliTopBarHooks {
         if (installed || param.packageName != "tv.danmaku.bili") return
         installed = true
         for ((name, install) in listOf<Pair<String, () -> Unit>>(
-                "foreground-contrast" to { BilibiliTopBarContrast.install(param.classLoader) },
+                "foreground-contrast" to {
+                    BilibiliTopBarContrast.install(param.classLoader)
+                    BilibiliHomeKeywordContrast.onKeywordChanged = ::onHomeKeywordChanged
+                },
                 "comment" to { BilibiliCommentInputHooks.install(param) },
                 "playback" to { BilibiliPlaybackHeaderHooks.install(param.classLoader) },
                 "favorites" to { BilibiliFavoritesTopBarHooks.install() },
@@ -116,6 +124,7 @@ internal object BilibiliTopBarHooks {
                         session?.openFilterPopup(panel)
                     }
                 },
+                "search-geometry" to { BilibiliSearchGeometryGuard.install() },
                 "dynamic" to { BilibiliDynamicCompose.install(param.classLoader) })) {
             runCatching(install).onFailure {
                 if (name != "playback") XposedBridge.log("[LiquidTab][Bilibili] $name hooks unavailable: $it")
@@ -362,6 +371,7 @@ internal object BilibiliTopBarHooks {
         private var nativeLegacyStatusBar: Int? = null
         private var appliedLegacyStatusBar: Int? = null
         private val followingId = activity.resources.getIdentifier("following_home_container", "id", activity.packageName)
+        private val mineTopId = activity.resources.getIdentifier("mine_top_view", "id", activity.packageName)
         private var nextFeedScan = 0L
         private var visibleFeeds = emptyList<ViewGroup>()
         private val feedPadding = mutableMapOf<ViewGroup, FeedPadding>()
@@ -518,6 +528,16 @@ internal object BilibiliTopBarHooks {
                     if (running && it != null && config != it) { config = it; root.invalidate() }
                 }
             }
+            // The home app bar can stay VISIBLE behind the mine page. Its glass
+            // surfaces observe window touches, so retire them before a press on
+            // the overlapping mine header can revive the old home chrome.
+            val mine = mineTopId != 0 && root.findViewById<View>(mineTopId)?.isShown == true
+            if (mine) {
+                restoreAppearance(restoreSourcePadding = false)
+                dynamic?.dispose()
+                dynamic = null
+                return
+            }
             val following = root.findViewById<ViewGroup>(followingId)?.takeIf { it.isShown }
             if (following != null) {
                 // Native tab selection has already removed its old home inset.
@@ -613,7 +633,12 @@ internal object BilibiliTopBarHooks {
             val sampled = blur?.sampleForGlass(config)
             val glassBackdrop = if (sampled == null) backdrop else blur
             rows.forEach {
-                BilibiliTopBarContrast.register(it.view, dark, homeCompose = it.isHomeActionRow && it.isCompose)
+                BilibiliTopBarContrast.register(
+                    it.view,
+                    dark,
+                    homeCompose = it.isHomeActionRow && it.isCompose,
+                    homeAction = it.isHomeActionRow,
+                )
                 it.updateHomeSurface(config, dark, glassBackdrop, trackCategoryMotion,
                     recording = sampled, leadingWindowX = if (it.isHomeActionRow) categoryLeadingX else null)
             }
@@ -991,7 +1016,12 @@ internal object BilibiliTopBarHooks {
             val sample = blur?.sampleForGlass(config)
             val glassSource = if (sample == null) source else blur
             sharedRows.forEach {
-                BilibiliTopBarContrast.register(it.view, dark)
+                BilibiliTopBarContrast.register(
+                    it.view,
+                    dark,
+                    homeCompose = it.isHomeActionRow && it.isCompose,
+                    homeAction = it.isHomeActionRow,
+                )
                 it.updateHomeSurface(config, dark, glassSource, recording = sample)
             }
             bar.getLocationInWindow(headerPosition)

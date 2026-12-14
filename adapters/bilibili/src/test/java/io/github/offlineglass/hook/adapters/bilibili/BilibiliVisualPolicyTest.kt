@@ -43,4 +43,22 @@ class BilibiliVisualPolicyTest {
             assertEquals(color, BilibiliVisualPolicy.topBarText(color, true))
         }
     }
+
+    @Test fun homeKeywordTextPromotesTranslucentAndMidGrayNeutralsInDarkMode() {
+        val expected = BilibiliVisualPolicy.DARK_FOREGROUND
+        assertEquals(expected, BilibiliVisualPolicy.homeKeywordText(0x80ffffff.toInt(), true))
+        assertEquals(expected, BilibiliVisualPolicy.homeKeywordText(0x80f1f2f3.toInt(), true))
+        assertEquals(
+            expected,
+            BilibiliVisualPolicy.homeKeywordText(BilibiliVisualPolicy.topBarText(0x80757575.toInt(), true), true),
+        )
+        assertEquals(expected, BilibiliVisualPolicy.homeKeywordText(0xffd0d0d0.toInt(), true))
+        assertEquals(-1, BilibiliVisualPolicy.homeKeywordText(-1, true))
+        assertEquals(0x20f5f5f5.toInt(), BilibiliVisualPolicy.homeKeywordText(0x20999999.toInt(), true))
+        assertEquals(0x00ffffff, BilibiliVisualPolicy.homeKeywordText(0x00ffffff, true))
+        for (accent in listOf(0xfffb7299.toInt(), 0x80fb7299.toInt())) {
+            assertEquals(accent, BilibiliVisualPolicy.homeKeywordText(accent, true))
+        }
+        assertEquals(0x80ffffff.toInt(), BilibiliVisualPolicy.homeKeywordText(0x80ffffff.toInt(), false))
+    }
 }

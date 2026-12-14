@@ -3,6 +3,7 @@ package io.github.offlineglass.ui
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -29,16 +30,19 @@ fun ManagerGlassBottomBar(
     barStyle: BottomBarStyle = BottomBarStyle.IOS27,
 ) {
     val pages = ManagerPage.entries
+    val items = remember(pages) {
+        pages.map { page ->
+            GlassTab(page.title) { modifier, color, selected ->
+                Icon(if (selected) page.selectedIcon else page.unselectedIcon,
+                    contentDescription = null, modifier = modifier, tint = color)
+            }
+        }
+    }
     val standard = bottomBarGlassStandard(barStyle)
     GlassTheme(standard = standard, effects = GlassEffects(),
         darkTheme = containerColor.luminance() < 0.5f, accentColor = selectedColor) {
         GlassTabBar(
-            items = pages.map { page ->
-                GlassTab(page.title) { modifier, color, selected ->
-                    Icon(if (selected) page.selectedIcon else page.unselectedIcon,
-                        contentDescription = null, modifier = modifier, tint = color)
-                }
-            },
+            items = items,
             selectedIndex = pages.indexOf(selectedPage),
             onSelectedIndexChange = { pages.getOrNull(it)?.let(onSelectedPage) },
             modifier = Modifier.fillMaxWidth(), backdrop = backdrop,

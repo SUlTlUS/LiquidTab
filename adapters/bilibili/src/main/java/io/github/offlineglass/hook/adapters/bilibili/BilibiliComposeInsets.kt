@@ -16,6 +16,9 @@ internal object BilibiliComposeInsets {
         val host = WeakReference(view)
         var top = 0
         var active = true
+        var loggedMeasure = false
+        var loggedBounds = false
+        var loggedCandidate = false
     }
     private val hosts = WeakHashMap<View, Inset>()
     private val measuring = ThreadLocal<Inset?>()
@@ -45,13 +48,22 @@ internal object BilibiliComposeInsets {
                     if (previous == null) measuring.remove() else measuring.set(previous)
                 }
             }
-            // v/w also cover direct remeasure during native lazy-list scrolling.
-            for (method in listOf("onMeasure", "v", "w")) {
+            // Compose can remeasure during layout or drawing without another
+            // Android View.onMeasure pass.
+            for (method in listOf("onMeasure", "onLayout", "v", "w")) {
                 hooks += XposedBridge.hookAllMethods(owner, method, ownerScope)
             }
+            val node = XposedHelpers.findClass("androidx.compose.ui.node.LayoutNode", loader)
+            for ((name, types) in listOf(
+                    "q" to arrayOf(java.lang.Boolean.TYPE),
+                    "k" to arrayOf(node, java.lang.Long.TYPE))) {
+                owner.declaredMethods.singleOrNull {
+                    it.name == name && it.returnType == Void.TYPE && it.parameterTypes.contentEquals(types)
+                }?.let { hooks += XposedBridge.hookMethod(it, ownerScope) }
+            }
             for (names in listOf(
-                    listOf("androidx.compose.foundation.lazy.C", "androidx.compose.foundation.lazy.z"),
-                    listOf("androidx.compose.foundation.lazy.grid.F", "androidx.compose.foundation.lazy.grid.G"))) {
+                    listOf("androidx.compose.foundation.lazy.C", "androidx.compose.foundation.lazy.z", "zl21"),
+                    listOf("androidx.compose.foundation.lazy.grid.F", "androidx.compose.foundation.lazy.grid.G", "di21"))) {
                 val policy = BilibiliApkContract.resolveClass(loader, names) { type ->
                     type.declaredFields.any { it.name == "b" && it.type == java.lang.Boolean.TYPE } &&
                         type.declaredFields.any { it.name == "c" && it.type == paddingType } &&
@@ -59,6 +71,7 @@ internal object BilibiliComposeInsets {
                             it.parameterTypes[1] == java.lang.Long.TYPE &&
                             it.returnType.name == "androidx.compose.ui.layout.MeasureResult" }
                 }
+                BilibiliLog.i("Compose inset policy=${policy.name}")
                 val vertical = policy.getDeclaredField("b").apply { isAccessible = true }
                 val padding = policy.getDeclaredField("c").apply { isAccessible = true }
                 check(padding.type == paddingType && vertical.type == java.lang.Boolean.TYPE)
@@ -70,6 +83,12 @@ internal object BilibiliComposeInsets {
                 val savedPadding = WeakHashMap<XC_MethodHook.MethodHookParam, Any>()
                 hooks += XposedBridge.hookAllMethods(policy, "a", object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        measuring.get()?.let { current ->
+                            if (!current.loggedCandidate) {
+                                current.loggedCandidate = true
+                                BilibiliLog.i("Compose inset candidate policy=${policy.name} vertical=${vertical.getBoolean(param.thisObject)}")
+                            }
+                        }
                         if (!vertical.getBoolean(param.thisObject)) return
                         nativePadding.get()?.let { nativeLists[param.thisObject] = it }
                         if (nativeLists[param.thisObject] == true) return
@@ -81,7 +100,17 @@ internal object BilibiliComposeInsets {
                         val height = maxHeight.invoke(null, size) as Int
                         // Do not inset carousels or nested card-sized lists.
                         if (width < host.width * 0.8f || height < host.height * 0.6f ||
-                            width == Int.MAX_VALUE || height == Int.MAX_VALUE) return
+                            width == Int.MAX_VALUE || height == Int.MAX_VALUE) {
+                            if (!inset.loggedBounds) {
+                                inset.loggedBounds = true
+                                BilibiliLog.i("Compose inset skipped bounds=$width x $height host=${host.width} x ${host.height}")
+                            }
+                            return
+                        }
+                        if (!inset.loggedMeasure) {
+                            inset.loggedMeasure = true
+                            BilibiliLog.i("Compose inset measured policy=${policy.name} top=${inset.top}")
+                        }
                         bindings[param.thisObject] = WeakReference(inset)
                         val native = padding.get(param.thisObject) ?: return
                         val proxy = Proxy.newProxyInstance(loader, arrayOf(paddingType)) { _, method, args ->
@@ -100,19 +129,66 @@ internal object BilibiliComposeInsets {
                 })
             }
             supported = true
+            installRefreshIndicators(loader)
+            BilibiliLog.i("Compose inset hooks ready")
         }.onFailure {
             hooks.forEach { hook -> hook.unhook() }
+            BilibiliLog.i("Compose inset hooks unavailable: $it")
             android.util.Log.w("LiquidTabTopBar", "Compose scroll-inset contract unavailable", it)
         }
     }
 
     fun isApplied(view: View, top: Int): Boolean = hosts[view]?.let { it.active && it.top == top } == true
 
+    private fun installRefreshIndicators(loader: ClassLoader) {
+        runCatching {
+            val modifier = XposedHelpers.findClass("androidx.compose.ui.Modifier", loader)
+            val composer = XposedHelpers.findClass("androidx.compose.runtime.Composer", loader)
+            val type = XposedHelpers.findClass("com.bilibili.ogv.kmm.operation.page.h", loader)
+            val indicator = type.declaredMethods.single {
+                val p = it.parameterTypes
+                it.name == "a" && it.returnType == Void.TYPE && p.size == 5 &&
+                    p[0] == java.lang.Boolean.TYPE && p[1].name == "androidx.compose.material3.pulltorefresh.b" &&
+                    p[2] == modifier && p[3] == composer && p[4] == Integer.TYPE
+            }
+            val offset = XposedHelpers.findClass("androidx.compose.foundation.layout.OffsetKt", loader)
+                .getDeclaredMethod("offset-VpY3zN4", modifier, java.lang.Float.TYPE, java.lang.Float.TYPE)
+            val applier = composer.getMethod("getApplier")
+            val current = applier.returnType.getMethod("getCurrent")
+            val owner = XposedHelpers.findClass("androidx.compose.ui.node.LayoutNode", loader)
+                .getDeclaredField("p").apply { isAccessible = true }
+            // The restart lambda captures the modified argument. Always apply
+            // the current inset to the original chain, even across restarts.
+            val shifted = mutableListOf<Pair<WeakReference<Any>, WeakReference<Any>>>()
+            XposedBridge.hookMethod(indicator, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val input = param.args[2] ?: return
+                    shifted.removeAll { it.first.get() == null }
+                    val original = shifted.firstOrNull { it.first.get() === input }?.second?.get() ?: input
+                    val node = current.invoke(applier.invoke(param.args[3]))
+                    val view = if (owner.declaringClass.isInstance(node)) owner.get(node) as? View else null
+                    val inset = generateSequence(view) { it.parent as? View }.mapNotNull { hosts[it] }.firstOrNull()
+                    val top = inset?.takeIf { it.active }?.top ?: 0
+                    if (top > 0 && view != null) {
+                        val result = offset.invoke(null, original, 0f, top / view.resources.displayMetrics.density) ?: return
+                        shifted.add(WeakReference(result) to WeakReference(original))
+                        param.args[2] = result
+                    } else if (original !== input) param.args[2] = original else return
+                    // Ask Compose to compare the changed Modifier, even if the
+                    // caller supplied a cached stability mask.
+                    param.args[4] = (param.args[4] as Int) and 3072.inv()
+                }
+            })
+            BilibiliLog.i("Compose OGV refresh indicator offset installed")
+        }.onFailure { BilibiliLog.i("Compose OGV refresh indicator unavailable: $it") }
+    }
+
     fun set(view: View, top: Int) {
         if (!supported) return
         val inset = hosts.getOrPut(view) { Inset(view) }
         if (inset.top == top) return
         inset.top = top
+        BilibiliLog.i("Compose inset set top=$top size=${view.width} x ${view.height}")
         // The owner reads our inset during its next native measure. No
         // recomposition replacement, touch interception or scroll-state reset.
         requestContentMeasure(view)
@@ -146,10 +222,14 @@ internal object BilibiliComposeInsets {
                     var visited = 0
                     while (nodes.isNotEmpty() && visited++ < 4_000) {
                         val node = nodes.removeLast()
-                        // B(node, lookahead=false, force=true, schedule=true).
-                        // Android requestLayout alone can reuse unchanged
-                        // Compose constraints and never remeasure the list.
-                        XposedHelpers.callMethod(child, "B", node, false, true, true)
+                        // The four-argument requestRemeasure moved from B to A;
+                        // a three-argument B in newer Compose requests placement.
+                        val remeasure = child.javaClass.methods.firstOrNull { method ->
+                            method.name in setOf("B", "A") && method.parameterTypes.size == 4 &&
+                                method.parameterTypes[0].isInstance(node) &&
+                                method.parameterTypes.drop(1).all { it == java.lang.Boolean.TYPE }
+                        } ?: error("Compose remeasure contract unavailable")
+                        remeasure.invoke(child, node, false, true, true)
                         (XposedHelpers.callMethod(node, "v") as? List<*>)
                             ?.filterNotNull()?.forEach { nodes.add(it) }
                     }

@@ -115,14 +115,20 @@ internal object BilibiliVisualPolicy {
      * text uses this narrower fallback; coloured words keep their tint.
      */
     fun homeKeywordText(color: Int, dark: Boolean): Int {
-        if (!dark || color ushr 24 == 0) return color
+        val alpha = color ushr 24
+        if (!dark || alpha == 0) return color
         val red = color ushr 16 and 255
         val green = color ushr 8 and 255
         val blue = color and 255
         if (maxOf(red, green, blue) - minOf(red, green, blue) > 32) return color
         val luminance = 0.2126f * red + 0.7152f * green + 0.0722f * blue
-        // Anything short of near-white neutral text becomes unreadable on the
-        // dark glass. The regular rule stops at 155, so cover the whole range.
+        // SearchBox dims near-white keywords with ~50% alpha, which washes out on
+        // dark glass; promote translucent/mid-gray neutrals to opaque DARK_FOREGROUND
+        // while keeping near-zero fade frames translucent.
+        if (alpha >= 64) {
+            if (luminance >= 244f && alpha >= 240) return color
+            return DARK_FOREGROUND
+        }
         if (luminance >= 244f) return color
         return (color and -0x1000000) or (DARK_FOREGROUND and 0xffffff)
     }

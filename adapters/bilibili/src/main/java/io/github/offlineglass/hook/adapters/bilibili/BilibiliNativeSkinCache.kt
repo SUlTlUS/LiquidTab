@@ -55,6 +55,9 @@ internal object BilibiliNativeSkinCache {
             canonical[BilibiliSkinIcons.DYNAMIC_SELECTED]?.let { canonical[BilibiliSkinIcons.PUBLISH_SELECTED] = it }
             canonical["tail_icon_selected_channel"]?.let { canonical[BilibiliSkinIcons.DYNAMIC_SELECTED] = it }
         }
+        // A local five-button skin only needs the channel artwork.
+        canonical["tail_icon_channel"]?.let { canonical.putIfAbsent(BilibiliSkinIcons.DYNAMIC, it) }
+        canonical["tail_icon_selected_channel"]?.let { canonical.putIfAbsent(BilibiliSkinIcons.DYNAMIC_SELECTED, it) }
         val files = canonical.mapNotNull { (name, bytes) ->
             extension(name, bytes)?.let { "$name.$it" to bytes }
         }.toMap() + animations
